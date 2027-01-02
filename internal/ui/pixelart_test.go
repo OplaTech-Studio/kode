@@ -40,20 +40,41 @@ func TestEmbeddedAxolotlRendersAsHalfBlocks(t *testing.T) {
 	}
 }
 
-// The mascot looks straight ahead: only the light in its eyes is on one side.
+// The mascot looks straight ahead: only the light in its eyes is on one side, sleeping floats its
+// marks on the right, and typing alternates left and right paws as mirror images.
 func TestTheMascotIsEven(t *testing.T) {
 	t.Parallel()
 	pack, err := axolotlPack()
 	if err != nil {
 		t.Fatal(err)
 	}
+	eye := strings.NewReplacer("W", "E")
+	sleep := strings.NewReplacer("W", "E", "Y", ".")
 	for name, rows := range pack.welcome {
+		if name == "typing_a" || name == "typing_b" {
+			continue
+		}
+		plain := eye
+		if name == "sleeping" {
+			plain = sleep
+		}
 		for y, row := range rows {
 			other := []byte(row)
 			slices.Reverse(other)
-			if plain := strings.NewReplacer("W", "E"); plain.Replace(row) != plain.Replace(string(other)) {
+			if plain.Replace(row) != plain.Replace(string(other)) {
 				t.Errorf("%s: row %d is not the same on both sides: %s", name, y, row)
 			}
+		}
+	}
+	a, b := pack.welcome["typing_a"], pack.welcome["typing_b"]
+	if len(a) == 0 || len(a) != len(b) {
+		t.Fatalf("typing pair missing or mismatched: %d vs %d", len(a), len(b))
+	}
+	for y := range a {
+		other := []byte(a[y])
+		slices.Reverse(other)
+		if eye.Replace(string(other)) != eye.Replace(b[y]) {
+			t.Errorf("typing_a/typing_b row %d are not mirror images: %s vs %s", y, a[y], b[y])
 		}
 	}
 }

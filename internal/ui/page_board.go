@@ -298,11 +298,12 @@ func (a *Activity) PageAgents() (out []PageAgent, atWork int) {
 	return out, atWork
 }
 
-// PageAxolotls are the axolotls for another screen: the frames of the small one, dot by dot, the
-// color of each letter in them, and the letters that are others for each look of an agent.
+// PageAxolotls are the axolotls for another screen: the frames of the small and large ones, dot by
+// dot, the color of each letter in them, and the letters that are others for each look of an agent.
 type PageAxolotls struct {
 	Ink    map[string]string   `json:"ink"`
 	Frames map[string][]string `json:"frames"`
+	Large  map[string][]string `json:"large"`
 	Looks  []map[string]string `json:"looks"`
 }
 
@@ -312,12 +313,15 @@ func AxolotlsForPage() (PageAxolotls, error) {
 	if err != nil {
 		return PageAxolotls{}, err
 	}
-	out := PageAxolotls{Ink: map[string]string{}, Frames: map[string][]string{}}
+	out := PageAxolotls{Ink: map[string]string{}, Frames: map[string][]string{}, Large: map[string][]string{}}
 	for letter, c := range pack.palette {
 		out.Ink[string(letter)] = c.hex()
 	}
 	for name, rows := range pack.loaf {
 		out.Frames[name] = trimBlankRows(rows)
+	}
+	for name, rows := range pack.welcome {
+		out.Large[name] = trimBlankRows(rows)
 	}
 	for _, l := range looks {
 		out.Looks = append(out.Looks, map[string]string{"P": l.body.hex(), "G": l.gills.hex(), "D": l.cap.hex(), "E": l.eyes.hex()})

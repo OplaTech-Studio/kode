@@ -95,6 +95,22 @@ func TestTheAxolotlsForAnotherScreen(t *testing.T) {
 			}
 		}
 	}
+	for _, face := range []string{"idle", "blink", "happy", "alert", "sleeping", "typing_a", "typing_b"} {
+		rows := all.Large[face]
+		if len(rows) != 16 {
+			t.Errorf("large %s has %d rows, want 16", face, len(rows))
+		}
+		for y, row := range rows {
+			if len(row) != 32 {
+				t.Errorf("large %s row %d has %d cols, want 32", face, y, len(row))
+			}
+			for _, letter := range row {
+				if letter != '.' && all.Ink[string(letter)] == "" {
+					t.Errorf("large %s has a %q without a color", face, letter)
+				}
+			}
+		}
+	}
 }
 
 // Team and agent costs marshal as JSON numbers when priced, as "unknown" when unpriced, and
