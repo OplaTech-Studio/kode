@@ -233,3 +233,13 @@ func TestCallOnClosedClientFails(t *testing.T) {
 		t.Error("Call on a closed client returned no error")
 	}
 }
+
+// Diagnostics without a version wait for a second set; those that came just before the end of the
+// wait were thrown away with it.
+func TestErrorsThatCameCountAtTheEndOfTheWait(t *testing.T) {
+	t.Parallel()
+	env := newLSPTestEnv(t, lspEnvOptions{fake: fakeOpts{unversioned: true, publishDelay: 300 * time.Millisecond}, diagWait: 500 * time.Millisecond})
+	if out := env.postEdit(t, t.Context(), "main.go", "package main\n\nvar x = undefinedIdent\n"); !strings.Contains(out, "undefined: undefinedIdent") {
+		t.Fatalf("edit output = %q, want the error", out)
+	}
+}

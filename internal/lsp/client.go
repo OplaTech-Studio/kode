@@ -331,7 +331,7 @@ func (c *Client) resendAll() {
 // server reading the change, so unversioned servers may rarely show one stale set.
 // Such a set may also be a part: the server of TypeScript publishes what it finds in the
 // syntax first, mostly nothing, and a moment later the errors. It counts once no other has
-// followed it for moreDiagnostics.
+// followed it for moreDiagnostics, or, when it has some, at the end of the wait.
 func (c *Client) waitDiagnostics(ctx context.Context, uri string, t docTicket, waitTimeout time.Duration) ([]Diagnostic, bool) {
 	normURI := normalizeURIKey(uri)
 	if waitTimeout <= 0 {
@@ -360,6 +360,9 @@ func (c *Client) waitDiagnostics(ctx context.Context, uri string, t docTicket, w
 		case <-c.Done():
 			return nil, false
 		case <-timer.C:
+			if complete != nil && len(snap.diagnostics) > 0 {
+				return slices.Clone(snap.diagnostics), true
+			}
 			return nil, false
 		case <-ctx.Done():
 			return nil, false
