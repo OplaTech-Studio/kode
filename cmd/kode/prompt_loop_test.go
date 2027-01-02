@@ -218,13 +218,14 @@ func TestLoopGoesOnAfterAProviderThatFailed(t *testing.T) {
 }
 
 // pressUntil presses key until kode shows want: a dialog drops the keys that
-// came before it was drawn.
+// came before it was drawn. It gives kode time to draw in between, or a second
+// key answers what comes next.
 func pressUntil(t *testing.T, send func(string), out *lockedTestBuf, key, want string) {
 	t.Helper()
 	shown := len(out.String())
 	for range 100 {
 		send(key)
-		for range 10 {
+		for range 80 {
 			if strings.Contains(out.String()[shown:], want) {
 				return
 			}
