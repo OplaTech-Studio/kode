@@ -162,3 +162,53 @@ func TestTheLeadPutsTheWorkOfItsTeamIntoTheCheckout(t *testing.T) {
 		t.Errorf("at the end: %q, next %v", said, r.app.nextCommand.Load())
 	}
 }
+
+// The lead puts the first part into the checkout, and the team is ended, by the user or at its
+// limit, when more was handed in. The command that kode offers then brings what came later, also
+// when the user has gone on with the first part.
+func TestWhatCameAfterADeliveryCanStillBeApplied(t *testing.T) {
+	for _, edited := range []bool{false, true} {
+		r := newTreeRig(t)
+		r.notices()
+		if err := r.app.Authorizer.SetMode(agent.ModeAuto); err != nil {
+			t.Fatal(err)
+		}
+		h := &teamHost{app: r.app, run: team.Run{ID: "res3"}, dir: t.TempDir(), wake: func() {}, refresh: func() {}, saved: map[string]int64{}}
+		tree, err := h.openTree(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		handIn := func(name, file, text string) {
+			t.Helper()
+			dir, err := tree.Place(t.Context(), name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			put(t, dir, file, text, 0o644)
+			if _, err := tree.Submit(t.Context(), name, anything); err != nil {
+				t.Fatal(err)
+			}
+		}
+		handIn("ann", "api/a.txt", "ONE\ntwo\nthree\nfour\nfive\nsix\nseven\n")
+		if _, err := h.Deliver(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		mine := "ONE\ntwo\nthree\nfour\nfive\nsix\nseven\n"
+		if edited { // the user goes on with what they got
+			mine = "ONE, and better\ntwo\nthree\nfour\nfive\nsix\nseven\n"
+			put(t, r.repo, "api/a.txt", mine, 0o644)
+		}
+		handIn("bo", "ui/b.txt", "b\nmore\n")
+		said := h.Over(t.Context())
+		if !strings.Contains(said, "/worktrees apply team-res3-result puts it") {
+			t.Fatalf("at the end: %q", said)
+		}
+		out := r.run("apply team-res3-result")
+		if got := r.read(r.repo, "ui/b.txt") + r.read(r.repo, "api/a.txt"); got != "b\nmore\n"+mine || !strings.Contains(out, "applied 1 file") {
+			t.Errorf("the checkout has %q after %q", got, out)
+		}
+		if asked := strings.Join(r.term.asked, "\n"); strings.Contains(out, "not applied") || strings.Contains(asked, "not fit") {
+			t.Errorf("what the checkout has got already is taken for a conflict: asked %q, said %q", asked, out)
+		}
+	}
+}

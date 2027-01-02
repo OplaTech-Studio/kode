@@ -354,7 +354,7 @@ func (h *teamHost) Deliver(ctx context.Context) (string, error) {
 		return "", err
 	}
 	since := tree.Delivered()
-	changes, state, err := tree.Handed(ctx, since)
+	changes, all, state, err := tree.Handed(ctx, since)
 	switch {
 	case err != nil:
 		return "", err
@@ -388,6 +388,7 @@ func (h *teamHost) Deliver(ctx context.Context) (string, error) {
 	if err := h.app.applyPatch(ctx, changes.patch); err != nil {
 		return "", err
 	}
+	h.app.keepApplied(filepath.Base(tree.ResultDir()), all.patch) // what comes later goes on top with /worktrees apply
 	text := "in the user's checkout now, not committed: " + changes.summary()
 	if err := tree.SetDelivered(state); err != nil {
 		text += "\nwhich kode could not write down, and will not know when it starts again: " + err.Error()
