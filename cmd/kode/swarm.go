@@ -82,8 +82,40 @@ func signalOn(ch chan struct{}) func() {
 	}
 }
 
+// waitGone waits until an earlier team whose member did not stop in time has released its lock.
+func (s *swarm) waitGone(ctx context.Context) error {
+	s.mu.Lock()
+	gone := s.gone
+	s.mu.Unlock()
+	if gone == nil {
+		return nil
+	}
+	select {
+	case <-gone:
+		s.mu.Lock()
+		if s.gone == gone {
+			s.gone = nil
+		}
+		s.mu.Unlock()
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("a member of the team is still stopping: %w", ctx.Err())
+	case <-s.ctx.Done():
+		return fmt.Errorf("a member of the team is still stopping: %w", s.ctx.Err())
+	}
+}
+
+func (s *swarm) hasGone() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.gone != nil
+}
+
 // open makes run the team of the session.
-func (s *swarm) open(run team.Run) error {
+func (s *swarm) open(ctx context.Context, run team.Run) error {
+	if err := s.waitGone(ctx); err != nil {
+		return err
+	}
 	dir, unlock, err := s.app.teamDir(run.ID)
 	if err != nil {
 		return err
@@ -144,13 +176,26 @@ func (s *swarm) letGo() error {
 		return nil
 	}
 	s.mu.Lock()
-	end := s.end
+	end, gone := s.end, s.gone
 	s.crew, s.host, s.end, s.done, s.doneAt, s.stuck, s.seen, s.read = nil, nil, nil, "", time.Time{}, nil, 0, 0
 	s.mu.Unlock()
-	if end == nil {
+	if end != nil {
+		return end()
+	}
+	if gone == nil {
 		return nil
 	}
-	return end()
+	select {
+	case <-gone:
+		s.mu.Lock()
+		if s.gone == gone {
+			s.gone = nil
+		}
+		s.mu.Unlock()
+		return nil
+	default:
+		return errors.New("a member of the team is still stopping")
+	}
 }
 
 // restore opens the team that a saved session has, for the session to be
@@ -167,7 +212,22 @@ func (s *swarm) restore(ctx context.Context, sessionID string) error {
 	if err != nil {
 		return err
 	}
-	return s.open(run)
+	return s.open(ctx, run)
+}
+
+// reopen leaves the running crew and opens run again while keeping what the lead has read.
+func (s *swarm) reopen(ctx context.Context, run team.Run) error {
+	s.mu.Lock()
+	seen, read := s.seen, s.read
+	s.mu.Unlock()
+	s.leave()
+	if err := s.open(ctx, run); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.seen, s.read = seen, read
+	s.mu.Unlock()
+	return nil
 }
 
 // restored is called once the conversation of the lead is back. goesOn says that the team does not
@@ -375,6 +435,19 @@ func (s *swarm) finished(since time.Time) string {
 
 // command is /swarm.
 func (s *swarm) command(ctx context.Context, args string) (slash.Result, error) {
+	if s.Crew() == nil && s.hasGone() {
+		if err := s.waitGone(ctx); err != nil {
+			return slash.Result{}, err
+		}
+		if err := s.restore(ctx, s.active.currentID()); err != nil {
+			return slash.Result{}, err
+		}
+		if s.Crew() != nil {
+			s.mu.Lock()
+			s.seen = team.LastLetter(s.session.History())
+			s.mu.Unlock()
+		}
+	}
 	verb, rest, _ := strings.Cut(args, " ")
 	crew := s.Crew()
 	if verb == "board" && strings.TrimSpace(rest) == "" {
@@ -398,7 +471,7 @@ func (s *swarm) command(ctx context.Context, args string) (slash.Result, error) 
 		return s.stop(ctx, name)
 	case "pause":
 		if strings.TrimSpace(rest) == "" {
-			return s.pause()
+			return s.pause(ctx)
 		}
 	case "resume":
 		return s.resume(ctx, rest)
@@ -412,7 +485,7 @@ const membersStop = "the members stop and what they are at is saved"
 // pause cuts off what the members are at. A crew opened again finds every member
 // from before and waits until Resume, as after a restart, so that their tasks and
 // conversations stay theirs.
-func (s *swarm) pause() (slash.Result, error) {
+func (s *swarm) pause(ctx context.Context) (slash.Result, error) {
 	crew := s.Crew()
 	switch {
 	case crew == nil || crew.Ended():
@@ -427,17 +500,10 @@ func (s *swarm) pause() (slash.Result, error) {
 		return slash.Result{}, errors.New("the team has no member at work: /swarm stop ends it")
 	}
 	run := crew.Run()
-	s.mu.Lock()
-	seen, read := s.seen, s.read
-	s.mu.Unlock()
 	s.app.notice(membersStop)
-	s.leave()
-	if err := s.open(run); err != nil {
+	if err := s.reopen(ctx, run); err != nil {
 		return slash.Result{}, err
 	}
-	s.mu.Lock()
-	s.seen, s.read = seen, read
-	s.mu.Unlock()
 	return slash.Result{Output: "the team is paused: /swarm resume lets it go on"}, nil
 }
 
@@ -471,16 +537,9 @@ func (s *swarm) resume(ctx context.Context, args string) (slash.Result, error) {
 		}
 	}
 	if higher || crew.Limited() { // the members of the old crew are gone, their work is not
-		s.mu.Lock()
-		seen, read := s.seen, s.read
-		s.mu.Unlock()
-		s.leave()
-		if err := s.open(run); err != nil {
+		if err := s.reopen(ctx, run); err != nil {
 			return slash.Result{}, err
 		}
-		s.mu.Lock()
-		s.seen, s.read = seen, read
-		s.mu.Unlock()
 		crew = s.Crew()
 	}
 	crew.Resume()
@@ -554,7 +613,7 @@ func (s *swarm) start(ctx context.Context, args string) (slash.Result, error) {
 	if err := s.store.CreateRun(ctx, run); err != nil {
 		return slash.Result{}, err
 	}
-	if err := s.open(run); err != nil {
+	if err := s.open(ctx, run); err != nil {
 		return slash.Result{}, err
 	}
 	prefix, err := agent.CapturePrefixSnapshot(s.session.PrefixOptionsSnapshot())

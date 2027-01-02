@@ -68,7 +68,7 @@ func (a *app) takeTeams(ctx context.Context, t movingTeams) (err error) {
 		s.mu.Lock()
 		gone := s.gone
 		s.mu.Unlock()
-		err = a.once(gone, func() (err error) {
+		err = a.once(s.ctx, gone, func() (err error) {
 			if s.Crew() == nil { // the session itself was not opened anew
 				err = s.restore(ctx, s.active.currentID())
 			}
@@ -82,27 +82,39 @@ func (a *app) takeTeams(ctx context.Context, t movingTeams) (err error) {
 		return err
 	}
 	var gone chan struct{}
-	if run := a.teamwork().at(); run != nil {
+	tw := a.teamwork()
+	if run := tw.at(); run != nil {
 		gone = run.done
 	}
-	return errors.Join(err, a.once(gone, func() error {
-		st, err := a.teamwork().engine.Status(ctx, t.Teamwork)
+	twCtx := ctx
+	if tw != nil && tw.ctx != nil {
+		twCtx = tw.ctx
+	}
+	return errors.Join(err, a.once(twCtx, gone, func() error {
+		st, err := tw.engine.Status(ctx, t.Teamwork)
 		if err != nil || over(st.State) {
 			return err
 		}
-		return a.teamwork().drive(t.Teamwork, t.Mode)
+		return tw.drive(t.Teamwork, t.Mode)
 	}))
 }
 
 // once runs do, and when something did not stop in time only once it has: two must not work at the
 // same. The error comes as a notice then.
-func (a *app) once(gone chan struct{}, do func() error) error {
+func (a *app) once(ctx context.Context, gone chan struct{}, do func() error) error {
 	if gone == nil {
 		return do()
 	}
 	go func() {
 		defer crash.Recover()
-		<-gone
+		select {
+		case <-gone:
+		case <-ctx.Done():
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
 		if err := do(); err != nil {
 			a.warnOnce(err.Error())
 		}

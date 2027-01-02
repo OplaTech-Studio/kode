@@ -347,9 +347,10 @@ func (a *app) stopTeams(ctx context.Context) error {
 	if run := a.teamwork().at(); run != nil {
 		run.cancel()
 	}
-	if s := a.swarm(); len(a.teamsAtWork(true)) > 0 && s.Crew() != nil && !s.Crew().Ended() {
-		s.leave()
-		return s.restore(ctx, s.active.currentID())
+	if s := a.swarm(); len(a.teamsAtWork(true)) > 0 {
+		if crew := s.Crew(); crew != nil && !crew.Ended() {
+			return s.reopen(ctx, crew.Run())
+		}
 	}
 	return nil
 }

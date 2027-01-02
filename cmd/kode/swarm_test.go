@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/team"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -362,4 +364,174 @@ func TestTheSwarmHelpNamesPause(t *testing.T) {
 	send("/swarm pause\r")
 	waitForPlain(t, out, "no team is at work")
 	end()
+}
+
+func TestSwarmWaitsForStoppingTeamBeforeReopen(t *testing.T) {
+	t.Parallel()
+	home, repo := newTUITestRepo(t, "http://127.0.0.1:1/v1", "")
+	a, err := newApp(cliOptions{HomeDir: home, CWD: repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	a.activity = ui.NewActivity(ui.NewRenderer(io.Discard, ui.NewStyles(false)), false, nil)
+	sess, err := agent.NewSession(agent.SessionOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := &activeSession{id: "slow-session"}
+	s := newSwarm(t.Context(), a, sess, active)
+	a.swarmRef.Store(s)
+	t.Cleanup(s.leave)
+
+	run := team.Run{
+		ID: "slow1", SessionID: active.currentID(), Kind: "swarm", Goal: "check", State: team.RunActive,
+		Limits: team.Limits{Members: 2, InputTokens: 500},
+	}
+	if err := s.store.CreateRun(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.PutMember(t.Context(), run.ID, "a", team.MemberSpec{Role: "look"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.restore(t.Context(), active.currentID()); err != nil {
+		t.Fatal(err)
+	}
+	s.Crew().Resume()
+
+	delayLeave := func(release <-chan struct{}) {
+		s.mu.Lock()
+		origEnd := s.end
+		s.end = func() error {
+			gone := make(chan struct{})
+			s.mu.Lock()
+			s.gone = gone
+			s.mu.Unlock()
+			go func() {
+				defer close(gone)
+				<-release
+				_ = origEnd()
+			}()
+			return errors.New("a member of the team is still stopping")
+		}
+		s.mu.Unlock()
+	}
+
+	// 1. /swarm pause waits for s.gone instead of colliding with its own flock.
+	rel1 := make(chan struct{})
+	delayLeave(rel1)
+	go func() { time.Sleep(60 * time.Millisecond); close(rel1) }()
+	if _, err := s.command(t.Context(), "pause"); err != nil {
+		t.Fatalf("pause with slow stopping member failed: %v (crew=%v)", err, s.Crew())
+	}
+	if crew := s.Crew(); crew == nil || !crew.Paused() {
+		t.Fatalf("after pause: crew=%v", crew)
+	}
+
+	// 2. /swarm resume raising a limit waits for s.gone instead of colliding with its own flock.
+	rel2 := make(chan struct{})
+	delayLeave(rel2)
+	go func() { time.Sleep(60 * time.Millisecond); close(rel2) }()
+	if _, err := s.command(t.Context(), "resume tokens=1000"); err != nil {
+		t.Fatalf("resume raising limit with slow stopping member failed: %v (crew=%v)", err, s.Crew())
+	}
+	if crew := s.Crew(); crew == nil || crew.Paused() {
+		t.Fatalf("after resume: crew=%v", crew)
+	}
+
+	// 3. app.stopTeams waits for s.gone instead of colliding with its own flock.
+	rel3 := make(chan struct{})
+	delayLeave(rel3)
+	go func() { time.Sleep(60 * time.Millisecond); close(rel3) }()
+	if err := a.stopTeams(t.Context()); err != nil {
+		t.Fatalf("stopTeams with slow stopping member failed: %v (crew=%v)", err, s.Crew())
+	}
+	if crew := s.Crew(); crew == nil || !crew.Paused() {
+		t.Fatalf("after stopTeams: crew=%v", crew)
+	}
+
+	// 4. If a caller cancels while waiting, the team is recovered on the next /swarm command.
+	s.Crew().Resume()
+	rel4 := make(chan struct{})
+	delayLeave(rel4)
+	shortCtx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	if _, err := s.command(shortCtx, "pause"); err == nil {
+		t.Fatal("expected canceled pause to return an error")
+	}
+	close(rel4)
+	res, err := s.command(t.Context(), "status")
+	if err != nil {
+		t.Fatalf("status after canceled pause failed: %v", err)
+	}
+	if strings.Contains(res.Output, "no team in this session") || s.Crew() == nil {
+		t.Fatalf("team was lost after canceled pause: %q (crew=%v)", res.Output, s.Crew())
+	}
+}
+
+func TestSwarmStopWaitExitsWhenSessionEnds(t *testing.T) {
+	t.Parallel()
+	home, repo := newTUITestRepo(t, "http://127.0.0.1:1/v1", "")
+	a, err := newApp(cliOptions{HomeDir: home, CWD: repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	a.activity = ui.NewActivity(ui.NewRenderer(io.Discard, ui.NewStyles(false)), false, nil)
+	sess, err := agent.NewSession(agent.SessionOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := &activeSession{id: "ending-session"}
+	sessionCtx, cancelSession := context.WithCancel(t.Context())
+	defer cancelSession()
+	s := newSwarm(sessionCtx, a, sess, active)
+	a.swarmRef.Store(s)
+	t.Cleanup(s.leave)
+
+	run := team.Run{ID: "end1", SessionID: active.currentID(), Kind: "swarm", Goal: "check", State: team.RunActive}
+	if err := s.store.CreateRun(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.PutMember(t.Context(), run.ID, "a", team.MemberSpec{Role: "look"}); err != nil {
+		t.Fatal(err)
+	}
+
+	gone := make(chan struct{})
+	s.mu.Lock()
+	s.gone = gone
+	s.mu.Unlock()
+
+	// 1. letGo must report that the old team still stops while s.gone is open.
+	if err := s.letGo(); err == nil || !strings.Contains(err.Error(), "still stopping") {
+		t.Fatalf("letGo while s.gone open = %v, want still stopping error", err)
+	}
+
+	// 2. waitGone with a non-cancellable caller ctx must exit when the session ends.
+	waitErr := make(chan error, 1)
+	go func() { waitErr <- s.waitGone(context.Background()) }()
+
+	// 3. takeTeams waiting on s.gone must exit on session end without reopening the team.
+	if err := a.takeTeams(context.Background(), movingTeams{Swarm: true}); err != nil {
+		t.Fatalf("takeTeams returned %v", err)
+	}
+
+	cancelSession()
+	select {
+	case err := <-waitErr:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("waitGone returned %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("waitGone blocked after session context was cancelled")
+	}
+
+	close(gone)
+	time.Sleep(50 * time.Millisecond)
+	if crew := s.Crew(); crew != nil {
+		t.Fatal("takeTeams reopened the team after the session had ended")
+	}
+	if err := s.letGo(); err != nil {
+		t.Fatalf("letGo after s.gone closed = %v, want nil", err)
+	}
 }
