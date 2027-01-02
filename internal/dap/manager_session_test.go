@@ -420,6 +420,41 @@ func TestAStopIsShownAsTheAdapterDescribedIt(t *testing.T) {
 	}
 }
 
+// At a panic of Go the top frames are of its runtime. What is wrong lies in the first frame of
+// the project, so the stop, its variables and an expression without a frame are about that one.
+func TestAPanicIsShownWhereTheProjectHasIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		reason, want, evaluated string
+	}{
+		{"exception", "on thread 1 at main.go:4 in main.compute\nlocals of frame #2:\n  x (int) = 21\n", "frame #2 (main.compute at main.go:4)"},
+		{"step", "on thread 1 at /usr/lib/go/panic.go:800 in runtime.fatalpanic\nlocals:\n", "frame #0 (runtime.fatalpanic"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			t.Parallel()
+			env := newDAPEnv(t, agent.ModeAuto, true)
+			at := func(id int, name, path string, line int) map[string]any {
+				return map[string]any{"id": id, "name": name, "source": map[string]any{"path": path}, "line": line}
+			}
+			env.handler = defaultStoppingHandler(map[string]any{"reason": tc.reason, "threadId": 1}, []map[string]any{
+				at(10, "runtime.fatalpanic", "/usr/lib/go/panic.go", 800),
+				at(11, "runtime.gopanic", "/usr/lib/go/panic.go", 700),
+				at(12, "main.compute", env.repoDir+"/main.go", 4),
+				at(13, "main.main", env.repoDir+"/main.go", 9),
+			}, 4)
+			mgr := env.newManager(t, "")
+			out, err := mgr.Start(context.Background(), dap.StartRequest{Program: "."})
+			if err != nil || !strings.Contains(out.Content, tc.want) {
+				t.Fatalf("debug_start = (%+v, %v), want %q", out, err, tc.want)
+			}
+			out, err = mgr.Eval(context.Background(), dap.EvalRequest{Expr: "x"})
+			if err != nil || !strings.Contains(out.Content, tc.evaluated) {
+				t.Errorf("debug_eval = (%+v, %v), want it in %q", out, err, tc.evaluated)
+			}
+		})
+	}
+}
+
 // scopeReply is what an adapter answers about the scopes of a frame.
 type scopeReply struct {
 	scopes  []map[string]any // nil: the adapter refuses to list scopes

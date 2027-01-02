@@ -134,6 +134,7 @@ type activeSession struct {
 	procCtx    context.Context
 	cancelProc context.CancelFunc
 	pauseState ui.DebugPauseState
+	shown      int    // the frame whose variables the last result has; opMu guards it
 	binary     string // compiled for this session, "" if none was
 }
 
@@ -304,6 +305,7 @@ func (m *Manager) Stack(ctx context.Context) (tools.CallOutput, error) {
 		return errorOutput("debug_stack failed: " + sanitizeInline(err.Error(), 320)), nil
 	}
 	m.setSessionPause(sess, snap.pause)
+	sess.shown = snap.frame
 
 	return tools.CallOutput{
 		Content: wrapUntrustedDebuggerOutput("debug_stack", snap.formattedStack),
@@ -311,7 +313,8 @@ func (m *Manager) Stack(ctx context.Context) (tools.CallOutput, error) {
 	}, nil
 }
 
-// Eval authorizes and evaluates req.Expr in the selected frame (default top frame 0).
+// Eval authorizes and evaluates req.Expr in the selected frame, by default the one whose
+// variables the last result has shown.
 func (m *Manager) Eval(ctx context.Context, req EvalRequest) (tools.CallOutput, error) {
 	if denied := m.refusal(ctx, "debug_eval"); denied != nil {
 		return *denied, nil
@@ -337,6 +340,9 @@ func (m *Manager) Eval(ctx context.Context, req EvalRequest) (tools.CallOutput, 
 	sess, threadID, out := m.requirePausedSession(ctx)
 	if out != nil {
 		return *out, nil
+	}
+	if req.Frame == nil {
+		frameIdx = sess.shown
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, m.callWait)
@@ -578,6 +584,7 @@ type inspectedStop struct {
 	pause          ui.DebugPauseState
 	formattedStack string
 	summary        string
+	frame          int // whose variables are shown
 }
 
 func (m *Manager) awaitStopAndFormat(ctx context.Context, sess *activeSession, sinceSeq uint64, actionLabel string) (tools.CallOutput, error) {
@@ -641,6 +648,7 @@ func (m *Manager) awaitStopAndFormat(ctx context.Context, sess *activeSession, s
 	}
 
 	m.setSessionPause(sess, snap.pause)
+	sess.shown = snap.frame
 	body := actionLabel + "\n" + snap.formattedStack
 	return tools.CallOutput{
 		Content: wrapUntrustedDebuggerOutput("stopped", sess.client.withOutput(body)),
@@ -667,8 +675,9 @@ func (m *Manager) inspectThreadState(ctx context.Context, client *Client, thread
 	topLoc := ""
 	topFn := ""
 
+	frame := m.frameToShow(shownFrames, reason)
 	if len(shownFrames) > 0 {
-		top := shownFrames[0]
+		top := shownFrames[frame]
 		topLoc = m.displayFrameLocation(top)
 		topFn = truncateRunes(top.Name, maxFrameNameRunes)
 
@@ -693,7 +702,11 @@ func (m *Manager) inspectThreadState(ctx context.Context, client *Client, thread
 	if topFn != "" {
 		_, _ = fmt.Fprintf(&b, " in %s", topFn)
 	}
-	b.WriteString("\nlocals:")
+	b.WriteString("\nlocals")
+	if frame > 0 {
+		_, _ = fmt.Fprintf(&b, " of frame #%d", frame)
+	}
+	b.WriteString(":")
 	if len(locals) == 0 {
 		b.WriteString("\n  (none)")
 	} else {
@@ -733,7 +746,22 @@ func (m *Manager) inspectThreadState(ctx context.Context, client *Client, thread
 		pause:          pause,
 		formattedStack: b.String(),
 		summary:        summary,
+		frame:          frame,
 	}, nil
+}
+
+// frameToShow is the frame that a stop is shown at: the top one, or the first of the project
+// when the program has stopped by itself in code that it only uses. At a panic of Go the top
+// ones are of the runtime, and nobody looks for the fault there.
+func (m *Manager) frameToShow(frames []StackFrame, reason string) int {
+	if strings.HasPrefix(reason, "step") { // somebody has gone there
+		return 0
+	}
+	own := slices.IndexFunc(frames, func(fr StackFrame) bool {
+		_, ok := m.projectFile(fr)
+		return ok
+	})
+	return max(own, 0)
 }
 
 // localsOf reads the variables of a frame, without globals and registers, and
@@ -1325,6 +1353,18 @@ func (m *Manager) resolveBreakpointFile(ctx context.Context, rawFile string) (re
 	return relOS, slashRel, max(1, len(lines)), nil
 }
 
+// projectFile returns the file of a frame relative to the project, if it is one of it.
+func (m *Manager) projectFile(fr StackFrame) (rel string, ok bool) {
+	clean := filepath.Clean(strings.TrimSpace(fr.Source.Path))
+	if !filepath.IsAbs(clean) {
+		return "", false
+	}
+	if eval, err := filepath.EvalSymlinks(clean); err == nil {
+		clean = eval
+	}
+	return pathguard.LexicalRel(m.canonWorktree, clean)
+}
+
 func (m *Manager) displayFrameLocation(fr StackFrame) string {
 	rawPath := strings.TrimSpace(fr.Source.Path)
 	if rawPath == "" {
@@ -1337,14 +1377,8 @@ func (m *Manager) displayFrameLocation(fr StackFrame) string {
 		return "<unknown>"
 	}
 	display := rawPath
-	if filepath.IsAbs(rawPath) {
-		clean := filepath.Clean(rawPath)
-		if eval, err := filepath.EvalSymlinks(clean); err == nil {
-			clean = eval
-		}
-		if rel, ok := pathguard.LexicalRel(m.canonWorktree, clean); ok {
-			display = rel
-		}
+	if rel, ok := m.projectFile(fr); ok {
+		display = rel
 	}
 	display = truncateRunes(filepath.ToSlash(display), maxSourcePathRunes)
 	if fr.Line > 0 {

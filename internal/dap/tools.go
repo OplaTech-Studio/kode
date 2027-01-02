@@ -404,7 +404,7 @@ type debugEvalTool struct{ gate }
 func (t *debugEvalTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "debug_eval",
-		Description: "Evaluate an expression in a frame of a paused debug session (defaults to top frame 0).",
+		Description: "Evaluate an expression in a frame of a paused debug session.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
@@ -414,7 +414,7 @@ func (t *debugEvalTool) Spec() llm.ToolSpec {
     },
     "frame": {
       "type": "integer",
-      "description": "Optional 0-based stack frame index from debug_stack (default 0)."
+      "description": "Number of a frame in the stack (default: the one whose locals were shown)."
     }
   },
   "required": ["expr"],
