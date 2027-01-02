@@ -5,8 +5,33 @@ import axolotls from './axolotls.js'
 
 export const $ = (what, from = document) => from.querySelector(what)
 export const calm = matchMedia('(prefers-reduced-motion: reduce)')
-export const wide = matchMedia('(min-width: 860px)')
-export const mouse = matchMedia('(pointer: fine)') // and so most likely a keyboard
+export const wide = matchMedia('(min-width: 900px)')
+export const mouse = matchMedia('(pointer: fine)')
+
+// Theme preference (system / light / dark), persisted in localStorage.
+export function getTheme() {
+  const saved = localStorage.getItem('theme')
+  return saved === 'light' || saved === 'dark' ? saved : 'system'
+}
+
+export function applyTheme(mode = getTheme()) {
+  const root = document.documentElement
+  if (mode === 'light' || mode === 'dark') {
+    root.setAttribute('data-theme', mode)
+    localStorage.setItem('theme', mode)
+  } else {
+    root.removeAttribute('data-theme')
+    localStorage.removeItem('theme')
+  }
+  const metas = document.querySelectorAll('meta[name="theme-color"]')
+  metas.forEach(m => {
+    const media = m.getAttribute('media') || ''
+    if (mode === 'light') m.setAttribute('content', '#f6f5f0')
+    else if (mode === 'dark') m.setAttribute('content', '#101110')
+    else m.setAttribute('content', media.includes('dark') ? '#101110' : '#f6f5f0')
+  })
+}
+applyTheme()
 
 // named puts the name of a session into e. What kode has added to it because another one is called the
 // same, such as " · 23:45", stands at the end and is never cut.
@@ -17,37 +42,35 @@ export function named(e, name) {
   e.title = name
 }
 
+// shortModelName strips a provider prefix (e.g. "anthropic/claude-sonnet" -> "claude-sonnet") for compact labels.
+export function shortModelName(name) {
+  const s = String(name || '')
+  const i = s.indexOf('/')
+  return i > 0 ? s.slice(i + 1) : s
+}
+
 let stopped = 0 // since when it is known that the computer does not answer, 0 while it does
-// clock is the time for what goes on over there, which does not go on counting in that while.
 export const clock = () => stopped || Date.now()
-// unheardOf is that nobody knows what goes on there now: what the page says of it was so when it last heard.
 export const unheardOf = () => stopped > 0
-// was tells that of what goes on, or is to go on by itself.
 export const was = text => text.replace(/^goes on/, 'was to go on').replace(/^looks again/, 'was to look again').replace(/^asks again/, 'was asking again')
 export const stopClock = yes => { stopped = yes ? stopped || Date.now() : 0 }
 
-// until says how long it is to a time over there. It does not count on while nothing is heard from there.
 export const until = at => {
   const s = Math.max(0, Math.ceil((at - clock()) / 1000))
   return s > 60 ? `in ${Math.ceil(s / 60)} minutes` : s ? `in ${s} ${s === 1 ? 'second' : 'seconds'}` : 'now'
 }
 
-// asksAgain parts what a session says whose provider has refused: why, and that it tries again by itself.
 export const asksAgain = said => {
   const [, why] = /^asks again(?: at [\d:]+)?: (.*)/s.exec(said) || []
   return why && why[0].toUpperCase() + why.slice(1)
 }
 
-// sends listens for the keys that send what is written: enter where there is a keyboard, and
-// with ctrl or cmd everywhere.
 export const sends = act => e => {
   if (e.key !== 'Enter' || e.isComposing || !(e.ctrlKey || e.metaKey) && (e.shiftKey || !mouse.matches)) return
   e.preventDefault()
   act()
 }
 
-// el makes an element. A prop that begins with "on" is a listener, "class" and "text" are what
-// they say, false and null leave an attribute out, and the rest are attributes.
 export function el(tag, props = {}, ...children) {
   const e = document.createElement(tag)
   for (const [name, value] of Object.entries(props)) {
@@ -70,54 +93,299 @@ export const svg = (tag, props = {}, ...children) => {
 }
 
 const paths = {
-  back: ['M15 5l-7 7 7 7'], plus: ['M12 5v14M5 12h14'], send: ['M12 19V6M6 11l6-6 6 6'], next: ['M9 6l6 6-6 6'], down: ['M6 9l6 6 6-6'],
-  yes: ['M5 12.5l4.5 4.5L19 7.5'], no: ['M6 6l12 12M18 6L6 18'], more: ['M5 12h.01M12 12h.01M19 12h.01'], stop: ['M7 7h10v10H7z'],
+  back: ['M15 5l-7 7 7 7'], plus: ['M12 5v14', 'M5 12h14'], send: ['M12 19V6', 'M6 11l6-6 6 6'],
+  next: ['M9 6l6 6-6 6'], chevron: ['M9 6l6 6-6 6'], down: ['M6 9l6 6 6-6'],
+  yes: ['M5 12.5l4.5 4.5L19 7.5'], check: ['M5 12.5l4.5 4.5L19 7.5'],
+  no: ['M6 6l12 12', 'M18 6L6 18'], close: ['M6 6l12 12', 'M18 6L6 18'],
+  more: ['M5 12h.01', 'M12 12h.01', 'M19 12h.01'], stop: ['M7 7h10v10H7z'],
+  sliders: ['M4 8h16', 'M4 16h16', 'M9 5v6', 'M15 13v6'],
+  search: ['M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14z', 'M20 20l-4.2-4.2'],
+  image: ['M4 6h16v12H4z', 'M8.5 10.5h.01', 'M4 16l4.5-4.5 3.5 3.5 2.5-2.5L20 18'],
+  file: ['M7 4h7l4 4v12H7z', 'M14 4v4h4'],
+  retry: ['M4 12a8 8 0 0 1 13.7-5.6L20 8.5', 'M20 4v4.5h-4.5', 'M20 12a8 8 0 0 1-13.7 5.6L4 15.5'],
   chat: ['M5 6.5h14v9H11l-4 3.5v-3.5H5z'],
-  computer: ['M5 5h14v10H5z', 'M3 19h18'], copy: ['M9 9h11v11H9z', 'M15 5H4v11'],
+  computer: ['M5 5h14v10H5z', 'M3 19h18'],
+  copy: ['M9 9h10v10H9z', 'M15 5H5v10'],
   device: ['M9.5 3h5A2.5 2.5 0 0 1 17 5.5v13a2.5 2.5 0 0 1-2.5 2.5h-5A2.5 2.5 0 0 1 7 18.5v-13A2.5 2.5 0 0 1 9.5 3z', 'M11 18h2'],
 }
-export const icon = name => svg('svg', { class: 'i i-' + name, viewBox: '0 0 24 24', 'aria-hidden': 'true' }, ...paths[name].map(d => svg('path', { d })))
+export const icon = (name, size = '') => svg('svg', { class: `ic i i-${name}${size ? ' ' + size : ''}`, viewBox: '0 0 24 24', 'aria-hidden': 'true' }, ...(paths[name] || []).map(d => svg('path', { d })))
 
-// The axolotls, from the same drawing that the terminal shows. kode itself has the pink one, and
-// each agent of a team has one of the looks.
+// Fallback 32x16 large axolotl frames until server exports axolotls.welcome / welcome_* frames.
+const largeFallback = {
+  idle: [
+    '..G.......DDDDDDDDDDDD.......G..', '..GG....DDDDDDDDDDDDDDDD....GG..', '...GG..DDPPPPPPPPPPPPPPDD..GG...', '....GGDDPPPPPPPPPPPPPPPPDDGG....',
+    'GG..GGPPPPPPPPPPPPPPPPPPPPGG..GG', 'GGGGGPPPPPPPPPPPPPPPPPPPPPPGGGGG', '...GPPPPWEPPPPPPPPPPPPWEPPPPG...', '..GGPPPPEEPPPPPPPPPPPPEEPPPPGG..',
+    '.GG.PPPPEEPPPPPPPPPPPPEEPPPP.GG.', '.G..PCCPPPPPPPEPPEPPPPPPPCCP..G.', '....PCCPPPPPPPPEEPPPPPPPPCCP....', '.....PPPPPPPPPPPPPPPPPPPPPP.....',
+    '...PPPPPPPPPPPPPPPPPPPPPPPPPP...', '..PPPP.PPPPPPPPPPPPPPPPPP.PPPP..', '..PP...PPPPPPPPPPPPPPPPPP...PP..', '.......PPP..PPPPPPPP..PPP.......',
+  ],
+  blink: [
+    '..G.......DDDDDDDDDDDD.......G..', '..GG....DDDDDDDDDDDDDDDD....GG..', '...GG..DDPPPPPPPPPPPPPPDD..GG...', '....GGDDPPPPPPPPPPPPPPPPDDGG....',
+    'GG..GGPPPPPPPPPPPPPPPPPPPPGG..GG', 'GGGGGPPPPPPPPPPPPPPPPPPPPPPGGGGG', '...GPPPPPPPPPPPPPPPPPPPPPPPPG...', '..GGPPPPPPPPPPPPPPPPPPPPPPPPGG..',
+    '.GG.PPPEEEPPPPPPPPPPPPEEEPPP.GG.', '.G..PCCPPPPPPPEPPEPPPPPPPCCP..G.', '....PCCPPPPPPPPEEPPPPPPPPCCP....', '.....PPPPPPPPPPPPPPPPPPPPPP.....',
+    '...PPPPPPPPPPPPPPPPPPPPPPPPPP...', '..PPPP.PPPPPPPPPPPPPPPPPP.PPPP..', '..PP...PPPPPPPPPPPPPPPPPP...PP..', '.......PPP..PPPPPPPP..PPP.......',
+  ],
+  happy: [
+    '..G.......DDDDDDDDDDDD.......G..', 'Y.GG....DDDDDDDDDDDDDDDD....GG.Y', '...GG..DDPPPPPPPPPPPPPPDD..GG...', '....GGDDPPPPPPPPPPPPPPPPDDGG....',
+    'GG..GGPPPPPPPPPPPPPPPPPPPPGG..GG', 'GGGGGPPPPPPPPPPPPPPPPPPPPPPGGGGG', '...GPPPPEPPPPPPPPPPPPPPEPPPPG...', '..GGPPPEPEPPPPPPPPPPPPEPEPPPGG..',
+    '.GG.PPPPPPPPPPPPPPPPPPPPPPPP.GG.', '.G..PCCPPPPPPPEEEEPPPPPPPCCP..G.', '.Y..PCCPPPPPPPPEEPPPPPPPPCCP..Y.', '.....PPPPPPPPPPPPPPPPPPPPPP.....',
+    '...PPPPPPPPPPPPPPPPPPPPPPPPPP...', '..PPPP.PPPPPPPPPPPPPPPPPP.PPPP..', '..PP...PPPPPPPPPPPPPPPPPP...PP..', '.......PPP..PPPPPPPP..PPP.......',
+  ],
+  alert: [
+    '..R.......DDDDDDDDDDDD.......R..', '..RR....DDDDDDDDDDDDDDDD....RR..', '...RR..DDPPPPPPPPPPPPPPDD..RR...', '....RRDDPPPPPPPPPPPPPPPPDDRR....',
+    'RR..RRPPPPPPPPPPPPPPPPPPPPRR..RR', 'RRRRRPPPEEEPPPPPPPPPPPEEEPPPRRRR', '...RPPPPWEPPPPPPPPPPPPWEPPPPR...', '..RRPPPPEEPPPPPPPPPPPPEEPPPPRR..',
+    '.RR.PPPPPPPPPPPPPPPPPPPPPPPP.RR.', '.R..PPPPPPPPPPPPPPPPPPPPPPPP..R.', '....PPPPPPPPPPPEEEEPPPPPPPPP....', '.....PPPPPPPPPPPPPPPPPPPPPP.....',
+    '...PPPPPPPPPPPPPPPPPPPPPPPPPP...', '..PPPP.PPPPPPPPPPPPPPPPPP.PPPP..', '..PP...PPPPPPPPPPPPPPPPPP...PP..', '.......PPP..PPPPPPPP..PPP.......',
+  ],
+  sleep: [
+    '..G.......DDDDDDDDDDDD.....Y.G..', '..GG....DDDDDDDDDDDDDDDD....GG.Y', '...GG..DDPPPPPPPPPPPPPPDD..GG...', '....GGDDPPPPPPPPPPPPPPPPDDGG....',
+    'GG..GGPPPPPPPPPPPPPPPPPPPPGG..GG', 'GGGGGPPPPPPPPPPPPPPPPPPPPPPGGGGG', '...GPPPPPPPPPPPPPPPPPPPPPPPPG...', '..GGPPPEEEPPPPPPPPPPPPEEEPPPGG..',
+    '.GG.PPPPPPPPPPPPPPPPPPPPPPPP.GG.', '.G..PPPPPPPPPPPPEEPPPPPPPPPP..G.', '....PPPPPPPPPPPPPPPPPPPPPPPP....', '.....PPPPPPPPPPPPPPPPPPPPPP.....',
+    '...PPPPPPPPPPPPPPPPPPPPPPPPPP...', '..PPPP.PPPPPPPPPPPPPPPPPP.PPPP..', '..PP...PPPPPPPPPPPPPPPPPP...PP..', '.......PPP..PPPPPPPP..PPP.......',
+  ],
+  typing_a: [
+    '..G.......DDDDDDDDDDDD.......G..', '..GG....DDDDDDDDDDDDDDDD....GG..', '...GG..DDPPPPPPPPPPPPPPDD..GG...', '....GGDDPPPPPPPPPPPPPPPPDDGG....',
+    'GG..GGPPPPPPPPPPPPPPPPPPPPGG..GG', 'GGGGGPPPPPPPPPPPPPPPPPPPPPPGGGGG', '...GPPPPWEPPPPPPPPPPPPWEPPPPG...', '..GGPPPPEEPPPPPPPPPPPPEEPPPPGG..',
+    '.GG.PPPPEEPPPPPPPPPPPPEEPPPP.GG.', '.G..PCCPPPPPPPEPPEPPPPPPPCCP..G.', '....PCCPPPPPPPPEEPPPPPPPPCCP....', '.....PPPPPPPPPPPPPPPPPPPPPP.....',
+    '...PPPPPPPPPPPPPPPPPPPPPPPPPP...', '..PPPP.PPPPPPPPPPPPPPPPPP.PPPP..', '..PP...PPPPPPPPPPPPPPPPPP.......', '.......PPP..PPPPPPPP......PPP...',
+  ],
+  typing_b: [
+    '..G.......DDDDDDDDDDDD.......G..', '..GG....DDDDDDDDDDDDDDDD....GG..', '...GG..DDPPPPPPPPPPPPPPDD..GG...', '....GGDDPPPPPPPPPPPPPPPPDDGG....',
+    'GG..GGPPPPPPPPPPPPPPPPPPPPGG..GG', 'GGGGGPPPPPPPPPPPPPPPPPPPPPPGGGGG', '...GPPPPWEPPPPPPPPPPPPWEPPPPG...', '..GGPPPPEEPPPPPPPPPPPPEEPPPPGG..',
+    '.GG.PPPPEEPPPPPPPPPPPPEEPPPP.GG.', '.G..PCCPPPPPPPEPPEPPPPPPPCCP..G.', '....PCCPPPPPPPPEEPPPPPPPPCCP....', '.....PPPPPPPPPPPPPPPPPPPPPP.....',
+    '...PPPPPPPPPPPPPPPPPPPPPPPPPP...', '..PPPP.PPPPPPPPPPPPPPPPPP.PPPP..', '.......PPPPPPPPPPPPPPPPPP...PP..', '...PPP......PPPPPPPP..PPP.......',
+  ],
+}
+
+const fullInk = () => ({ R: '#D9433B', ...axolotls.ink })
+
+function largeFrame(name) {
+  const alt = { sleep: 'sleeping', sleeping: 'sleep', error: 'alert', alert: 'error' }[name]
+  return axolotls.welcome?.[name] || (alt && axolotls.welcome?.[alt]) ||
+    axolotls.frames?.['welcome_' + name] || (alt && axolotls.frames?.['welcome_' + alt]) ||
+    largeFallback[name] || (alt && largeFallback[alt]) || largeFallback.idle
+}
+
+function miniFrame(name) {
+  const alt = { sleep: 'sleeping', alert: 'error' }[name]
+  return axolotls.frames?.[name] || (alt && axolotls.frames?.[alt]) || axolotls.frames?.idle || largeFallback.idle
+}
+
 const spot = (rows, ink) => svg('svg', { viewBox: `0 0 ${Math.max(...rows.map(row => row.replace(/\.+$/, '').length))} ${rows.length}`, 'shape-rendering': 'crispEdges', 'aria-hidden': 'true' },
-  ...rows.flatMap((row, y) => [...row.matchAll(/([A-Z])\1*/g)].map(run => svg('rect', { x: run.index, y, width: run[0].length + .02, height: 1.02, fill: ink[run[1]] }))))
-export function draw(e, look = e.dataset.look) { e.replaceChildren(spot(axolotls.frames[look], axolotls.ink)) }
-// pet is the axolotl of an agent. One that types has two pictures, which take turns.
+  ...rows.flatMap((row, y) => [...row.matchAll(/([A-Z])\1*/g)].map(run => svg('rect', { x: run.index, y, width: run[0].length + .03, height: 1.03, fill: ink[run[1]] || '#FFA7BE' }))))
+
+export function draw(e, look = e.dataset.look) {
+  const large = e.dataset.scale === 'large'
+  e.replaceChildren(spot(large ? largeFrame(look) : miniFrame(look), fullInk()))
+}
+
 export const pet = (look, pose) => {
   const f = axolotls.frames, rows = f[pose + '_a'] ? [f[pose + '_a'], f[pose + '_b']] : [f[pose] || f.idle]
-  return el('span', { class: 'pet' + (rows[1] ? ' moves' : '') }, ...rows.map(r => spot(r, { ...axolotls.ink, ...axolotls.looks[look % axolotls.looks.length] })))
+  return el('span', { class: 'pet' + (rows[1] ? ' moves' : '') }, ...rows.map(r => spot(r, { ...fullInk(), ...axolotls.looks[look % axolotls.looks.length] })))
 }
-export const axolotl = (look = 'idle') => {
-  const e = el('span', { class: 'axolotl', 'data-look': look })
-  draw(e)
+
+export function makeAxo(mood = 'idle', sizeClass = 'axo-perch') {
+  const large = sizeClass === 'axo-perch' || sizeClass === 'axo-calm' || sizeClass === 'axo-inline'
+  const frameName = mood === 'typing' ? 'typing_a' : mood === 'error' ? 'alert' : mood
+  const e = el('span', {
+    class: `axo-wrap axolotl ${sizeClass}`,
+    'data-mood': mood === 'error' ? 'alert' : mood,
+    'data-look': frameName,
+    'data-scale': large ? 'large' : 'mini',
+  })
+  e.replaceChildren(spot(large ? largeFrame(frameName) : miniFrame(frameName), fullInk()))
   return e
 }
-setInterval(() => {
-  if (calm.matches || document.hidden) return
-  const all = document.querySelectorAll('.axolotl[data-look=idle]')
-  all.forEach(e => draw(e, 'blink'))
-  setTimeout(() => all.forEach(e => draw(e)), 160)
-}, 3800)
 
-// sheet opens a panel over the page and returns it.
+export const axolotl = (look = 'idle') => makeAxo(look, 'axo-inline')
+
+let typingPhase = false
+setInterval(() => {
+  if (calm.matches || document.hidden || unheardOf()) return
+  typingPhase = !typingPhase
+  document.querySelectorAll('.axo-wrap[data-mood="typing"]').forEach(w => {
+    const large = w.dataset.scale === 'large'
+    const frame = typingPhase ? 'typing_b' : 'typing_a'
+    w.replaceChildren(spot(large ? largeFrame(frame) : miniFrame(frame), fullInk()))
+  })
+}, 340)
+
+setInterval(() => {
+  if (calm.matches || document.hidden || unheardOf()) return
+  const all = [...document.querySelectorAll('.axo-wrap[data-mood="idle"]')]
+  if (!all.length) return
+  all.forEach(w => w.replaceChildren(spot(w.dataset.scale === 'large' ? largeFrame('blink') : miniFrame('blink'), fullInk())))
+  setTimeout(() => all.forEach(w => {
+    if (w.isConnected && w.dataset.mood === 'idle') w.replaceChildren(spot(w.dataset.scale === 'large' ? largeFrame('idle') : miniFrame('idle'), fullInk()))
+  }), 155)
+}, 3900)
+
+export function announce(msg) {
+  const region = $('#aloud')
+  if (!region) return
+  region.textContent = ''
+  requestAnimationFrame(() => { region.textContent = msg })
+}
+
+// Horizontal scroll edge fade observer
+export function updateHScrollFade(node) {
+  if (!node) return
+  const moreLeft = node.scrollLeft > 2
+  const moreRight = node.scrollWidth - node.clientWidth - node.scrollLeft > 2
+  node.classList.toggle('goes-left', moreLeft)
+  node.classList.toggle('goes-right', moreRight)
+}
+const hscrollRO = new ResizeObserver(entries => entries.forEach(entry => updateHScrollFade(entry.target)))
+export function wireHScrollFades(root = document) {
+  root.querySelectorAll('.code-pre, .wide-one, .diff-slab, .cmd-slab').forEach(node => {
+    if (!node.dataset.hscrollWired) {
+      node.dataset.hscrollWired = '1'
+      node.addEventListener('scroll', () => updateHScrollFade(node), { passive: true })
+      hscrollRO.observe(node)
+    }
+    updateHScrollFade(node)
+  })
+}
+
+// Native <dialog> bottom sheet with drag-to-dismiss on phone and Safari closedby="any" fallback.
+let afterSheetClose = null
+const sheetEl = () => $('#sheet')
+
 export function sheet(title, ...content) {
-  const d = $('#sheet')
+  const d = sheetEl(), body = $('#sheet-body')
   if (d.open) d.close()
-  d.replaceChildren(el('div', { class: 'sheet' },
-    el('header', {}, el('h2', { id: 'sheet-title', text: title }), el('button', { class: 'icon', 'aria-label': 'Close', onclick: () => d.close() }, icon('no'))), ...content))
-  d.onclick = e => { if (e.target === d) d.close() }
+  afterSheetClose = null
+  const head = el('div', { class: 'sheet-head', id: 'sheet-drag-head' },
+    el('h1', { class: 'sheet-title', id: 'sheet-title', text: title }),
+    el('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close', onclick: () => d.close() }, icon('close')))
+  body.replaceChildren(head, ...content.flat().filter(c => c !== null && c !== undefined && c !== false))
+  d.returnValue = ''
   d.showModal()
   return d
 }
 
+export function onSheetClose(cb) { afterSheetClose = cb }
+
+export function initSheetGestures() {
+  const d = sheetEl()
+  if (!d || d.dataset.gestured) return
+  d.dataset.gestured = '1'
+  d.addEventListener('close', () => {
+    d.getAnimations().forEach(a => a.cancel())
+    d.returnValue = ''
+    const cb = afterSheetClose
+    afterSheetClose = null
+    cb?.()
+  })
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    const outside = e => {
+      const r = d.getBoundingClientRect()
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom
+    }
+    let downOut = false
+    d.addEventListener('pointerdown', e => { downOut = outside(e) })
+    d.addEventListener('pointerup', e => { if (downOut && outside(e)) d.close() })
+  }
+  let dragging = false, startY = 0, baseOffset = 0, lastY = 0, lastT = 0, vy = 0, currentDy = 0, dragAnim = null
+  const setDragY = y => {
+    dragAnim?.cancel()
+    dragAnim = d.animate([{ transform: `translateY(${y}px)` }, { transform: `translateY(${y}px)` }], { duration: 1, fill: 'forwards' })
+  }
+  d.addEventListener('pointerdown', e => {
+    if (!d.open || wide.matches) return
+    if (!e.target.closest('#sheet-grab, #sheet-drag-head') || e.target.closest('button')) return
+    const m = new DOMMatrixReadOnly(getComputedStyle(d).transform)
+    baseOffset = m.m42 || 0
+    d.getAnimations().forEach(a => a.cancel())
+    dragAnim = null
+    dragging = true
+    startY = lastY = e.clientY
+    lastT = performance.now()
+    vy = 0
+    currentDy = baseOffset
+    setDragY(currentDy)
+    d.setPointerCapture(e.pointerId)
+  })
+  d.addEventListener('pointermove', e => {
+    if (!dragging) return
+    const now = performance.now(), dt = Math.max(1, now - lastT)
+    vy = ((e.clientY - lastY) / dt) * 1000
+    lastY = e.clientY
+    lastT = now
+    const raw = baseOffset + (e.clientY - startY)
+    currentDy = raw < 0 ? -Math.pow(-raw, 0.72) * 1.5 : raw
+    setDragY(currentDy)
+  })
+  const onUp = () => {
+    if (!dragging) return
+    dragging = false
+    const h = d.getBoundingClientRect().height || 320
+    const projected = currentDy + Math.max(-220, Math.min(480, (vy / 1000) * 0.992 / (1 - 0.992)))
+    if (projected > h * 0.36 || currentDy > h * 0.42) {
+      if (calm.matches) { dragAnim?.cancel(); d.close(); return }
+      const out = d.animate([{ transform: `translateY(${currentDy}px)`, opacity: 1 }, { transform: `translateY(${h + 24}px)`, opacity: 0.6 }], { duration: 220, easing: 'cubic-bezier(0.32, 0, 0.67, 0)', fill: 'forwards' })
+      out.finished.then(() => { out.cancel(); dragAnim?.cancel(); d.close() }, () => {})
+    } else {
+      const back = d.animate([{ transform: `translateY(${currentDy}px)` }, { transform: 'translateY(0px)' }], { duration: calm.matches ? 100 : 340, easing: 'cubic-bezier(0.2, 0.9, 0.25, 1.02)' })
+      back.finished.then(() => { dragAnim?.cancel(); dragAnim = null }, () => {})
+    }
+  }
+  d.addEventListener('pointerup', onUp)
+  d.addEventListener('pointercancel', onUp)
+}
+
+// 1:1 left-edge swipe back on phone sub-panes.
+export function setupEdgeSwipe(panes, onBack) {
+  panes.forEach(pane => {
+    let swiping = false, startX = 0, baseDx = 0, lastX = 0, lastT = 0, vx = 0, dx = 0, swipeAnim = null
+    pane.addEventListener('pointerdown', e => {
+      if (wide.matches || $('#app').dataset.view === 'list') return
+      const rect = pane.getBoundingClientRect()
+      if (e.clientX - rect.left > 28) return
+      const m = new DOMMatrixReadOnly(getComputedStyle(pane).transform)
+      baseDx = Math.max(0, m.m41 || 0)
+      pane.getAnimations().forEach(a => a.cancel())
+      swipeAnim = null
+      swiping = true
+      startX = lastX = e.clientX
+      lastT = performance.now()
+      vx = 0
+      dx = baseDx
+      pane.setPointerCapture(e.pointerId)
+    })
+    pane.addEventListener('pointermove', e => {
+      if (!swiping) return
+      const now = performance.now(), dt = Math.max(1, now - lastT)
+      vx = ((e.clientX - lastX) / dt) * 1000
+      lastX = e.clientX
+      lastT = now
+      dx = Math.max(0, baseDx + (e.clientX - startX))
+      swipeAnim?.cancel()
+      swipeAnim = pane.animate([{ transform: `translateX(${dx}px)` }, { transform: `translateX(${dx}px)` }], { duration: 1, fill: 'forwards' })
+    })
+    const finish = () => {
+      if (!swiping) return
+      swiping = false
+      const w = pane.getBoundingClientRect().width || 428
+      if (dx > w * 0.34 || vx > 650) {
+        const out = pane.animate([{ transform: `translateX(${dx}px)` }, { transform: `translateX(${w}px)` }], { duration: 220, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' })
+        out.finished.then(() => { swipeAnim?.cancel(); swipeAnim = null; onBack() }, () => {})
+      } else {
+        const snap = pane.animate([{ transform: `translateX(${dx}px)` }, { transform: 'translateX(0px)' }], { duration: 280, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' })
+        snap.finished.then(() => { swipeAnim?.cancel(); swipeAnim = null }, () => {})
+      }
+    }
+    pane.addEventListener('pointerup', finish)
+    pane.addEventListener('pointercancel', finish)
+  })
+}
+
 export const settle = 700 // milliseconds in which a tap cannot have been meant for what has just come
 
-// sure asks once more before something that cannot be taken back from here.
 export function sure(title, text, yes, act) {
   const wrong = el('p', { class: 'err', role: 'alert' })
-  const d = sheet(title, el('p', { class: 'sub', text }), wrong, el('div', { class: 'two' }, el('button', { class: 'quiet', text: 'Cancel', onclick: () => d.close() }),
-    el('button', { class: 'quiet danger', text: yes, onclick: async () => {
+  const d = sheet(title, el('p', { class: 'sheet-sub', text }), wrong, el('div', { class: 'action-pair', 'data-equal': 'true' },
+    el('button', { type: 'button', class: 'btn btn-quiet', text: 'Cancel', autofocus: true, onclick: () => d.close() }),
+    el('button', { type: 'button', class: 'btn btn-danger', text: yes, onclick: async () => {
       try {
         await act()
         d.close()
@@ -125,19 +393,20 @@ export function sure(title, text, yes, act) {
         wrong.textContent = problem.message
       }
     } })))
-  const now = $('.sheet', d)
+  const now = $('#sheet-body')
   now.classList.add('early')
   setTimeout(() => now.classList.remove('early'), settle)
 }
 
-// agree asks what kode asks before it does something, and says whether the answer is yes.
 export const agree = ({ title, asks, notes }) => new Promise(done => {
-  const d = sheet(title, el('p', {}, el('b', { text: asks })), ...(notes || []).map(text => el('p', { class: 'sub', text })),
-    el('div', { class: 'two' }, el('button', { class: 'quiet', text: 'No', onclick: () => d.close() }), el('button', { class: 'quiet', text: 'Yes', onclick: () => { done(true); d.close() } })))
-  const now = $('.sheet', d)
+  const d = sheet(title, el('p', {}, el('b', { text: asks })), ...(notes || []).map(text => el('p', { class: 'sheet-sub', text })),
+    el('div', { class: 'action-pair', 'data-equal': 'true' },
+      el('button', { type: 'button', class: 'btn btn-quiet', text: 'No', autofocus: true, onclick: () => d.close() }),
+      el('button', { type: 'button', class: 'btn btn-primary', text: 'Yes', onclick: () => { done(true); d.close() } })))
+  const now = $('#sheet-body')
   now.classList.add('early')
   setTimeout(() => now.classList.remove('early'), settle)
-  const over = () => { // that of the sheet before this one comes late
+  const over = () => {
     if (d.open) return
     d.removeEventListener('close', over)
     done(false)
@@ -145,9 +414,8 @@ export const agree = ({ title, asks, notes }) => new Promise(done => {
   d.addEventListener('close', over)
 })
 
-let shown = null, ofChat = false // the tip, and whether it is about the open conversation
+let shown = null, ofChat = false
 
-// tip shows a line where the user looks.
 export function tip(content, chat = false) {
   endTip()
   shown = el('div', { class: 'tip', role: 'status' }, ...content)
@@ -161,7 +429,6 @@ export function endTip() {
   shown = null
 }
 
-// placeTip puts the tip into the pane that is seen now.
 export function placeTip() {
   if (!shown) return
   const inChat = $('#app').dataset.view === 'chat'
@@ -169,23 +436,32 @@ export function placeTip() {
   $(ofChat || inChat && !wide.matches ? '#tip-chat' : '#tip').append(shown)
 }
 
-// briefly is a tip about the open conversation that goes by itself.
 export function briefly(text) {
   const mine = tip([el('b', { text })], true)
   setTimeout(() => { if (mine === shown) endTip() }, 5000)
   return mine
 }
 
-// copies is a button that puts what text returns on the clipboard. Over plain HTTP, as in a
-// network at home, browsers have only the old way for that.
-export const copies = (name, text) => {
-  const b = el('button', { class: 'icon copy', 'aria-label': name, title: name, onclick: async () => {
-    const ok = isSecureContext && navigator.clipboard ? await navigator.clipboard.writeText(text()).then(() => true, () => false) : copyOld(text())
-    if (!ok) return briefly('The browser did not let kode copy this. Hold the text to select it.')
-    b.replaceChildren(icon('yes'))
-    b.setAttribute('aria-label', 'Copied')
-    setTimeout(() => { b.replaceChildren(icon('copy')); b.setAttribute('aria-label', name) }, 1500)
-  } }, icon('copy'))
+// copies is a visible text + icon copy button that turns into "Copied" for 1.5s.
+export const copies = (name, text, { label = 'Copy', flush = false } = {}) => {
+  let timer = 0
+  const b = el('button', {
+    type: 'button',
+    class: flush ? 'flush-action copy' : 'copy-btn copy',
+    'aria-label': name,
+    title: name,
+    onclick: async () => {
+      const ok = isSecureContext && navigator.clipboard ? await navigator.clipboard.writeText(text()).then(() => true, () => false) : copyOld(text())
+      if (!ok) return briefly('The browser did not let kode copy this. Hold the text to select it.')
+      clearTimeout(timer)
+      b.replaceChildren(icon('check', 'ic-xs'), el('span', { text: 'Copied' }))
+      b.setAttribute('aria-label', 'Copied')
+      timer = setTimeout(() => {
+        b.replaceChildren(icon('copy', 'ic-xs'), el('span', { text: label }))
+        b.setAttribute('aria-label', name)
+      }, 1500)
+    },
+  }, icon('copy', 'ic-xs'), el('span', { text: label }))
   return b
 }
 
@@ -200,7 +476,6 @@ function copyOld(text) {
   return ok
 }
 
-// ago is when something was, in as few words as a row has room for.
 export function ago(when, now = Date.now()) {
   const at = new Date(when), minutes = Math.floor((now - at) / 60000)
   if (minutes < 1) return 'now'

@@ -1,4 +1,4 @@
-import { $, axolotl, draw, el, endTip, icon, placeTip, stopClock, tip, wide } from './ui.js'
+import { $, el, endTip, icon, initSheetGestures, makeAxo, placeTip, setupEdgeSwipe, stopClock, tip, wide } from './ui.js'
 import { ask, kept, onSignedOut, onSlow } from './api.js'
 import { openDoor } from './door.js'
 import { openDevices } from './devices.js'
@@ -10,30 +10,33 @@ import { showTeam, takeBoard } from './team.js'
 import version from './version.js'
 import './keyboard.js'
 
-document.querySelectorAll('.axolotl').forEach(e => draw(e))
-for (const [button, name] of [['devices', 'device'], ['back', 'back'], ['backteam', 'back'], ['talkto', 'chat'], ['more', 'more'], ['fresh', 'plus']]) $('#' + button).append(icon(name))
-$('#fresh').append('New session')
+initSheetGestures()
+for (const [button, name] of [['fresh', 'plus'], ['devices', 'sliders'], ['back', 'back'], ['backteam', 'back'], ['talkto', 'chat'], ['more', 'more']]) $('#' + button).append(icon(name))
 
 const page = newKey() // tells this page from others of the same device
 let retry = 0, events = null, silent = 0, awaited = false, machine = 'this computer', rows = null, open = null, team = null, inside = false
-
 let closed = false // the page was turned off over there, and has said so
 
 // lost says on every pane that nothing is heard of the computer, and why.
 function lost(yes) {
-  const news = $('#machine').hidden !== yes
-  $('#machine').hidden = yes
+  const wasLost = $('#app').classList.contains('is-offline')
   $('#app').classList.toggle('still', yes)
+  $('#app').classList.toggle('is-offline', yes)
   stopClock(yes)
   unheard(yes)
-  if (news && rows) drawList(rows, open, team)
+  if (wasLost !== yes && rows) drawList(rows, open, team, machine)
   const [what, more] = !navigator.onLine ? ['This device has no network', `What kode does on ${machine} goes on. This page comes back by itself, and what you type here is kept.`] : closed ? [`Turned off on ${machine}`, 'To go on here, turn it on again there: /remote-control in a session of kode, or kode web.']
     : [`${machine} is not answering`, 'It may be asleep. kode tries again by itself, and what you type here is kept.']
-  document.querySelectorAll('.lost').forEach(e => e.textContent !== (yes ? what + more : '') && e.replaceChildren(...yes ? [el('div', { class: 'alert' }, el('b', { text: what }), el('span', { text: more }))] : []))
+  const key = yes ? what + more : ''
+  document.querySelectorAll('.lost').forEach(e => {
+    if (e.dataset.key === key) return
+    e.dataset.key = key
+    e.replaceChildren(...yes ? [el('div', { class: 'offline-bar' },
+      el('div', { class: 'offline-text' }, el('span', { class: 'offline-title', text: what }), el('span', { class: 'offline-sub', text: more })),
+      el('button', { type: 'button', class: 'offline-retry', text: 'Reconnect', onclick: () => { if (!navigator.onLine) look(); listen(2000) } }))] : [])
+  })
 }
 
-// offline is that the browser has no network and a request has found that true: a page of the computer
-// itself goes on without one. It stays so whatever an old connection still says.
 let offline = false, looking = false
 async function look() {
   if (looking) return
@@ -48,13 +51,11 @@ async function look() {
 const heard = () => {
   awaited = closed = false
   clearTimeout(silent)
-  silent = setTimeout(() => { lost(true); listen() }, 18000) // a beat comes every 8 seconds
+  silent = setTimeout(() => { lost(true); listen() }, 18000)
   lost(offline)
   if (offline) look()
 }
 
-// expect says that the computer does not answer when nothing has come after patience, however
-// often the page tries again meanwhile.
 function expect(patience) {
   if (awaited) return
   awaited = true
@@ -62,14 +63,11 @@ function expect(patience) {
   silent = setTimeout(() => lost(true), patience)
 }
 
-// listen hears what happens from now on, and first whatever has since the last time.
 function listen(patience = 5000) {
   events?.close()
   expect(patience)
-  if (!navigator.onLine) look() // a phone that wakes up is not told that it has lost it
+  if (!navigator.onLine) look()
   const about = new URLSearchParams({ page, front: document.hidden ? '' : '1' })
-  // This request has no header of its own. Behind a proxy its address may be written down: over HTTPS,
-  // which a proxy has, kode does not ask for what the page keeps.
   if (location.protocol === 'http:') about.set('kept', kept())
   if (team) {
     about.set('session', team)
@@ -83,7 +81,6 @@ function listen(patience = 5000) {
   mine.onerror = async () => {
     if (mine !== events) return
     expect(5000)
-    // An event stream does not say why it ended: this device may be signed out.
     if (mine.readyState === EventSource.CLOSED) {
       await ask('devices').catch(() => {})
       if (mine === events) setTimeout(() => { if (mine === events) listen() }, 2000)
@@ -98,7 +95,7 @@ function listen(patience = 5000) {
   on('closed', () => {
     closed = true
     mine.close()
-    expect(3000) // another session may go on with the page at once
+    expect(3000)
     setTimeout(() => { if (mine === events) listen(3000) }, 1500)
   })
   on('device', d => note(`${d.name} has signed in`))
@@ -106,35 +103,27 @@ function listen(patience = 5000) {
   on('board', b => takeBoard(b, rows?.find(r => r.id === team)?.place))
   on('list', l => {
     rows = l.sessions
-    drawList(rows, open, team)
+    drawList(rows, open, team, machine)
     told(here())
     settled(rows)
     if (!open && !team && wide.matches && rows.length && !location.hash) location.replace('#chat/' + rows[0].id)
   })
 }
 
-// renew loads the page anew when a newer kode has another one: somebody who opens it from their home
-// screen has no other way to get it. It is asked for when nobody looks at the page or as they go on to
-// another view, and does nothing while an answer is half typed. Drafts are kept.
-let newer = '' // the version that kode has, when it is not this one
+let newer = ''
 function renew() {
   const last = JSON.parse(sessionStorage.getItem('renewed') || '{}')
-  if (!newer || $('#sheet').open || [...document.querySelectorAll('.ask textarea')].some(e => e.value) || last.to === newer && Date.now() - last.at < 60000) return false
-  sessionStorage.setItem('renewed', JSON.stringify({ to: newer, at: Date.now() })) // the worker may still have the old one
+  if (!newer || $('#sheet').open || [...document.querySelectorAll('.ask textarea, .ask input[type="text"]')].some(e => e.value) || last.to === newer && Date.now() - last.at < 60000) return false
+  sessionStorage.setItem('renewed', JSON.stringify({ to: newer, at: Date.now() }))
   location.reload()
   return true
 }
 
-// here is the row of the open session, null when the list does not have it, and undefined as long
-// as there is no list.
 const here = () => rows ? rows.find(r => r.id === open) || null : undefined
 
-// note says that something has happened, until the user has seen it.
 const note = text => tip([el('b', { text }), el('p', { class: 'sub', text: 'If that was not you, sign it out under Devices.' }),
-  el('div', {}, el('button', { class: 'link', text: 'Devices', onclick: () => { endTip(); openDevices(leave) } }), el('button', { class: 'link', text: 'OK', onclick: endTip }))])
+  el('div', {}, el('button', { type: 'button', class: 'link', text: 'Devices', onclick: () => { endTip(); openDevices(leave) } }), el('button', { type: 'button', class: 'link', text: 'OK', onclick: endTip }))])
 
-// scanned takes the code of a link out of the address. It is there once, and in no history or log.
-// The link of /remote-control names a session behind it, which opens once the device is in.
 let wanted = ''
 function scanned() {
   const link = /^#([A-Za-z0-9-]{8,9})(?:\/([\w-]+))?$/.exec(location.hash)
@@ -145,12 +134,11 @@ function scanned() {
   return link[1].toUpperCase().replace(/-/g, '')
 }
 
-let place = 0 // of the view on the screen among those of the history, which are numbered
+let place = 0
 
 function route() {
   const code = scanned()
-  if (!inside) return code && start('', code) // a link that was opened where the sign-in stands already
-  // Somebody who goes back with a sheet open wants to be rid of the sheet.
+  if (!inside) return code && start('', code)
   const came = history.state?.place
   if (came && came !== place && $('#sheet').open) {
     $('#sheet').close()
@@ -166,12 +154,12 @@ function route() {
   $('#chat').inert = !now
   $('#team').inert = !nowTeam
   if (now !== open || nowTeam !== team || !events) {
-    if ($('#sheet').open) $('#sheet').close() // it was about what the user has left
+    if ($('#sheet').open) $('#sheet').close()
     if (nowTeam !== team) showTeam(nowTeam)
     open = now
     team = nowTeam
     show(open)
-    if (rows) drawList(rows, open, team)
+    if (rows) drawList(rows, open, team, machine)
     told(here())
     listen()
   }
@@ -183,17 +171,14 @@ function enter() {
   if (wanted) history.replaceState(null, '', '#chat/' + wanted)
   wanted = ''
   $('#app').hidden = false
-  $('#machine').replaceChildren(el('span', { class: 'dot' }), `${machine}, connected`)
   route()
 }
 
-// welcome says to somebody who has just signed in how they hear from kode. It stands in the list until
-// they have read it, and never over a conversation: there a question may wait for them.
 function welcome() {
   const how = invite()
   $('#welcome')?.remove()
   if (how) $('#tip').before(el('div', { class: 'tip', id: 'welcome' }, el('b', { text: 'Hear from kode when it needs you' }), el('p', { class: 'sub', text: how.says }),
-    el('div', {}, how.devices && el('button', { class: 'link', text: 'Devices', onclick: () => openDevices(leave) }), el('button', { class: 'link', text: 'Got it', onclick: () => $('#welcome').remove() }))))
+    el('div', {}, how.devices && el('button', { type: 'button', class: 'link', text: 'Devices', onclick: () => openDevices(leave) }), el('button', { type: 'button', class: 'link', text: 'Got it', onclick: () => $('#welcome').remove() }))))
 }
 
 function leave(why) {
@@ -207,7 +192,7 @@ function leave(why) {
   start(why)
 }
 
-let starts = 0 // calls of start, of which the last one alone may draw: what is typed by then would be gone
+let starts = 0
 
 async function start(why, code = scanned()) {
   clearTimeout(retry)
@@ -215,7 +200,7 @@ async function start(why, code = scanned()) {
   const slowly = setTimeout(() => {
     if (!$('#app').hidden || $('#door').children.length) return
     $('#door').hidden = false
-    $('#door').replaceChildren(el('div', { class: 'in' }, axolotl(), el('p', { class: 'sub', role: 'status', text: 'Connecting to your computer' })))
+    $('#door').replaceChildren(el('div', { class: 'door-card in' }, el('div', { class: 'door-head' }, makeAxo('idle', 'axo-perch'), el('p', { class: 'door-sub', role: 'status', text: 'Connecting to your computer' }))))
   }, 700)
   try {
     const door = await ask('door', undefined, { quietly: true, time: 8000 })
@@ -229,15 +214,18 @@ async function start(why, code = scanned()) {
   } catch (problem) {
     if (mine !== starts) return
     retry = setTimeout(() => start('', code), 5000)
-    if ($('#door .away')) return // it stands there already
+    if ($('#door .away')) return
     $('#door').hidden = false
-    $('#door').replaceChildren(el('div', { class: 'in away' }, axolotl('error'), el('h1', { text: navigator.onLine ? 'kode is not answering' : 'No network' }),
-      el('p', { class: 'sub', text: problem.code === 'lost' && navigator.onLine ? 'The computer may be asleep, or the page is turned off there: /remote-control in a session of kode turns it on, or kode web. It goes on by itself here.' : problem.message }),
-      el('button', { class: 'main', text: 'Try again', onclick: () => start('', code) })))
+    $('#door').replaceChildren(el('div', { class: 'door-card in away' },
+      el('div', { class: 'door-head' }, makeAxo('alert', 'axo-perch'), el('h1', { class: 'door-title', text: navigator.onLine ? 'kode is not answering' : 'No network' }),
+        el('p', { class: 'door-sub', text: problem.code === 'lost' && navigator.onLine ? 'The computer may be asleep, or the page is turned off there: /remote-control in a session of kode turns it on, or kode web. It goes on by itself here.' : problem.message })),
+      el('button', { type: 'button', class: 'btn btn-primary door-submit', text: 'Try again', onclick: () => start('', code) })))
   } finally {
     clearTimeout(slowly)
   }
 }
+
+setupEdgeSwipe([$('#chat'), $('#team')], () => { location.hash = '' })
 
 onSignedOut(() => leave('This device is signed out.'))
 onSlow(() => { if (inside) listen(1500) })
@@ -245,17 +233,30 @@ onLost(() => { if (inside) listen() })
 $('#devices').onclick = () => openDevices(leave)
 $('#fresh').onclick = openNew
 $('#more').onclick = openMore
+$('#chat-head').onclick = () => { if (!$('#more').hidden) openMore() }
 $('#backteam').onclick = () => { location.hash = '' }
 $('#talkto').onclick = () => { if (team) location.hash = 'chat/' + encodeURIComponent(team) }
 $('#back').onclick = () => { location.hash = '' }
 addEventListener('hashchange', route)
-setInterval(() => { if (inside && rows) drawList(rows, open, team) }, 30000) // "now" becomes "1m"
-wide.addEventListener('change', route)
-// A phone that was asleep has lost the connection and does not say so.
+setInterval(() => { if (inside && rows) drawList(rows, open, team, machine) }, 30000)
+wide.addEventListener('change', () => {
+  route()
+  if (inside && rows) drawList(rows, open, team, machine)
+})
+document.addEventListener('keydown', e => {
+  if (!inside || $('#sheet').open || !wide.matches || !e.altKey) return
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+  const list = rows || []
+  if (!list.length) return
+  e.preventDefault()
+  const cur = list.findIndex(r => r.id === (open || team))
+  const next = list[(cur + (e.key === 'ArrowDown' ? 1 : list.length - 1) + list.length) % list.length]
+  location.hash = (next.team && next.byTeam ? 'team/' : 'chat/') + encodeURIComponent(next.id)
+})
 document.addEventListener('visibilitychange', () => {
   if (!inside || renew()) return
   if (document.hidden) ask('front', { page, front: false }, { quietly: true, last: true }).catch(() => {})
-  listen() // a phone may not come to it any more, so the line above says it too
+  listen()
 })
 addEventListener('offline', () => { if (inside) look() })
 addEventListener('online', () => {

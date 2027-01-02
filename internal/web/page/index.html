@@ -3,8 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="theme-color" content="#fbfbf9" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#131615" media="(prefers-color-scheme: dark)">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f6f5f0" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#101110" media="(prefers-color-scheme: dark)">
 <meta name="robots" content="noindex">
 <title>kode</title>
 <link rel="icon" href="/icon-192.png">
@@ -16,33 +17,71 @@
 <script type="module" src="/app.js"></script>
 </head>
 <body>
-<div id="app" data-view="list" hidden>
-  <section class="pane" id="list" aria-label="Sessions">
-    <header class="bar"><h1><span class="axolotl" data-look="idle"></span>kode</h1><button class="icon" id="devices" aria-label="Devices and notifications"></button></header>
+<div class="app" id="app" data-view="list" hidden>
+  <section class="pane" id="list" aria-label="kode">
+    <header class="topbar topbar-home bar">
+      <span class="brand">kode</span>
+      <div class="topbar-actions">
+        <button type="button" class="icon-btn" id="fresh" aria-label="New session"></button>
+        <button type="button" class="icon-btn" id="devices" aria-label="Devices and appearance"></button>
+      </div>
+    </header>
     <div class="lost" role="status"></div>
-    <p class="machine" id="machine"></p>
-    <div class="scroll"><div id="tip"></div><nav id="rows" aria-label="Sessions"></nav></div>
-    <div class="under"><button class="main" id="fresh"></button></div>
+    <main class="scroll scroller" id="home-scroll">
+      <div class="home-scroll-inner">
+        <div id="tip"></div>
+        <div class="stage-region" id="focus-stage" aria-live="polite"></div>
+        <section class="sessions-section" id="sessions-section" aria-labelledby="sessions-heading">
+          <h2 class="sessions-label" id="sessions-heading">Sessions</h2>
+          <nav class="session-list" id="rows" aria-label="Sessions"></nav>
+        </section>
+      </div>
+    </main>
   </section>
-  <section class="pane" id="chat" aria-label="Conversation">
-    <header class="bar"><button class="icon" id="back" aria-label="Back to the sessions"></button><div class="name"><h1 class="named" id="title"></h1><p class="foot cut" id="where"></p></div><button class="icon" id="more" aria-label="More for this session"></button></header>
+  <section class="pane sub-pane" id="chat" aria-label="Conversation">
+    <header class="topbar topbar-sub bar">
+      <div class="topbar-sub-inner">
+        <button type="button" class="icon-btn back-btn" id="back" aria-label="Back to sessions"></button>
+        <button type="button" class="chat-head" id="chat-head" aria-label="Session options">
+          <h1 class="chat-head-title named" id="title"></h1>
+          <span class="chat-head-folder cut" id="where"></span>
+        </button>
+        <button type="button" class="icon-btn" id="more" aria-label="More for this session"></button>
+      </div>
+    </header>
     <div class="lost" role="status"></div>
-    <button id="beside" hidden></button>
+    <button type="button" id="beside" hidden></button>
     <div id="tip-chat"></div>
-    <div class="scroll" id="scroll"><div class="talk" id="talk" role="log" aria-live="off"></div></div>
-    <div id="aloud" role="status"></div>
-    <div class="dock" id="dock"></div>
+    <div class="scroll scroller" id="scroll"><div class="talk chat-body" id="talk" role="log" aria-live="off"></div></div>
+    <div id="aloud" class="sr-only" role="status" aria-live="polite"></div>
+    <div class="dock composer-dock" id="dock"></div>
   </section>
-  <section class="pane" id="team" aria-label="Agent team">
-    <header class="bar"><button class="icon" id="backteam" aria-label="Back to the sessions"></button><div class="name"><h1 class="cut" id="goal"></h1><p class="foot cut" id="kind"></p></div><button class="icon" id="talkto" aria-label="Open the conversation with the lead"></button></header>
+  <section class="pane sub-pane" id="team" aria-label="Agent team">
+    <header class="topbar topbar-sub bar">
+      <div class="topbar-sub-inner">
+        <button type="button" class="icon-btn back-btn" id="backteam" aria-label="Back to sessions"></button>
+        <div class="chat-head">
+          <h1 class="chat-head-title cut" id="goal"></h1>
+          <span class="chat-head-folder cut" id="kind"></span>
+        </div>
+        <button type="button" class="icon-btn" id="talkto" aria-label="Open the conversation with the lead"></button>
+      </div>
+    </header>
     <div class="lost" role="status"></div>
     <div class="facts" id="facts"></div>
     <div class="tabs" id="tabs" role="tablist" aria-label="Columns"></div>
     <div class="board" id="board"></div>
   </section>
 </div>
-<main class="pane" id="door" hidden></main>
-<dialog id="sheet" aria-labelledby="sheet-title"></dialog>
+<main class="pane door-pane" id="door" aria-label="Sign in to kode" hidden></main>
+<div class="chooser-pop" id="pop-mode" popover="auto" aria-label="Permission mode"></div>
+<div class="chooser-pop" id="pop-model" popover="auto" aria-label="Choose model"></div>
+<dialog class="sheet-dialog" id="sheet" closedby="any" aria-labelledby="sheet-title">
+  <div class="sheet-grab-area" id="sheet-grab" aria-hidden="true">
+    <div class="sheet-grab-bar"></div>
+  </div>
+  <div class="sheet-body sheet" id="sheet-body"></div>
+</dialog>
 <noscript>kode needs JavaScript on this page.</noscript>
 </body>
 </html>
