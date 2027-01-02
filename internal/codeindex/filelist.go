@@ -246,7 +246,7 @@ func (f *FileList) scanOnce() ([]string, bool) {
 	s := &mentionScan{
 		f:      f,
 		guards: guards,
-		rules:  gitignore.New(f.wsRoot, config.GitExcludeRules(f.ws)),
+		rules:  newIgnoreStack(f.wsRoot, f.ws),
 	}
 	walkErr := fs.WalkDir(f.wsRoot.FS(), ".", s.visit)
 	if s.stopped() || walkErr != nil {

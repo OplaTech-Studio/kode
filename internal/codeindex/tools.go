@@ -15,8 +15,6 @@ import (
 	"syscall"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
-	"github.com/OplaTech-Studio/kode/internal/config"
-	"github.com/OplaTech-Studio/kode/internal/gitignore"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
@@ -230,7 +228,7 @@ func (t *readOutlineTool) outlineDirectory(ctx context.Context, slashDir string)
 // filesUnderDir lists the indexable files of slashDir from the workspace walk. note says
 // what may be missing among them, "" when nothing is.
 func (t *readOutlineTool) filesUnderDir(ctx context.Context, guards []*pathguard.Guard, slashDir string) (found []string, note string, err error) {
-	walked, err := walkCandidates(ctx, t.idx.wsRoot, guards, gitignore.New(t.idx.wsRoot, config.GitExcludeRules(t.idx.ws)), t.idx.toolDenied(ctx), t.idx.maxFiles, defaultMaxIndexedFileBytes)
+	walked, err := walkCandidates(ctx, t.idx.wsRoot, guards, newIgnoreStack(t.idx.wsRoot, t.idx.ws), t.idx.toolDenied(ctx), t.idx.maxFiles, defaultMaxIndexedFileBytes)
 	if err != nil {
 		return nil, "", err
 	}

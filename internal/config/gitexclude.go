@@ -7,24 +7,78 @@ import (
 )
 
 // GitExcludeRules returns the text of the ignore files git applies besides
-// .gitignore, lowest priority first: the user's core.excludesFile, then the
-// repository's info/exclude. The excludes file is found by reading git's config
-// files; git is not run. Missing or unreadable files are left out.
-func GitExcludeRules(ws WorkspacePaths) []string {
-	var paths []string
-	if global := globalExcludesFile(ws.UserHomeDir); global != "" {
-		paths = append(paths, global)
-	}
-	if ws.ProjectRoot != "" {
-		paths = append(paths, filepath.Join(ws.ProjectRoot, ".git", "info", "exclude"))
-	}
-	var out []string
-	for _, p := range paths {
-		if raw, err := readConfigFile(p); err == nil && len(raw) > 0 {
-			out = append(out, string(raw))
+// .gitignore: the user's global core.excludesFile (which also applies inside
+// nested repositories) and this repository's info/exclude (resolved through
+// linked worktrees and verified submodules). Missing or unreadable files
+// return empty strings.
+func GitExcludeRules(ws WorkspacePaths) (global, repo string) {
+	if p := globalExcludesFile(ws.UserHomeDir); p != "" {
+		if raw, err := readConfigFile(p); err == nil {
+			global = string(raw)
 		}
 	}
-	return out
+	if dir := gitCommonDir(ws); dir != "" {
+		if raw, err := readConfigFile(filepath.Join(dir, "info", "exclude")); err == nil {
+			repo = string(raw)
+		}
+	}
+	return global, repo
+}
+
+// gitCommonDir returns the git directory that owns info/exclude for ws,
+// handling normal repos, bare-repo and standard linked worktrees, and
+// submodules whose gitdir points back to this checkout via core.worktree.
+func gitCommonDir(ws WorkspacePaths) string {
+	if ws.ProjectRoot == "" {
+		return ""
+	}
+	root := ws.WorktreeRoot
+	if root == "" {
+		root = ws.ProjectRoot
+	}
+	dotGit := filepath.Join(root, ".git")
+	info, err := os.Lstat(dotGit)
+	if err != nil {
+		if root != ws.ProjectRoot {
+			return filepath.Join(ws.ProjectRoot, ".git")
+		}
+		return ""
+	}
+	if info.IsDir() {
+		return dotGit
+	}
+	if !info.Mode().IsRegular() {
+		return ""
+	}
+	if common, ok := linkedWorktreeCommonDir(root); ok {
+		return common
+	}
+	return submoduleGitDir(root, dotGit)
+}
+
+func submoduleGitDir(root, dotGit string) string {
+	line, ok := readFirstLine(dotGit)
+	if !ok {
+		return ""
+	}
+	spec, found := strings.CutPrefix(line, "gitdir:")
+	if !found {
+		return ""
+	}
+	gitDir, ok := ResolvePath(root, spec)
+	if !ok {
+		return ""
+	}
+	wt, ok := gitConfigValue(filepath.Join(gitDir, "config"), "core", "worktree")
+	if !ok {
+		return ""
+	}
+	back, ok := ResolvePath(gitDir, wt)
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if !ok || err != nil || back != resolvedRoot {
+		return ""
+	}
+	return gitDir
 }
 
 // globalGitConfigs are the config files of git for a user, the later one wins, and the

@@ -28,7 +28,7 @@ func stackIn(t *testing.T, files map[string]string, excludes []string) *gitignor
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = root.Close() })
-	return gitignore.New(root, excludes)
+	return gitignore.New(root, "", excludes...)
 }
 
 type ignoreQuery struct {
@@ -224,7 +224,7 @@ func TestMissingOrUnusableGitignoreFilesAddNoRules(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = root.Close() }()
-			checkIgnored(t, gitignore.New(root, nil), []ignoreQuery{{tc.path, false, tc.ignored}})
+			checkIgnored(t, gitignore.New(root, ""), []ignoreQuery{{tc.path, false, tc.ignored}})
 		})
 	}
 }
@@ -303,5 +303,54 @@ func TestStarSegmentsAndBadPatterns(t *testing.T) {
 	checkIgnored(t, s, []ignoreQuery{
 		{"a//b", false, false},
 		{"a/b\\", false, false},
+	})
+}
+
+func TestNestedGitRepoResetsParentRulesButKeepsGlobalExcludes(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		".gitignore":                 "dist/\n*.parent\n",
+		"sub/.git/HEAD":              "ref: refs/heads/main\n",
+		"sub/.git/info/exclude":      "sub-excl.txt\n",
+		"sub/.gitignore":             "*.sub\n",
+		"sub/dist/api.ts":            "",
+		"sub/keep.parent":            "",
+		"sub/drop.sub":               "",
+		"sub/sub-excl.txt":           "",
+		"sub/drop.global":            "",
+		"after/dist/parent-drop.txt": "",
+	} {
+		full := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+
+	s := gitignore.New(root, "*.global\n", "parent-excl.txt\n")
+	checkIgnored(t, s, []ignoreQuery{
+		{"dist", true, true},
+		{"parent-excl.txt", false, true},
+		{"sub", true, false},
+	})
+	s.Enter("sub")
+	checkIgnored(t, s, []ignoreQuery{
+		{"sub/dist", true, false},
+		{"sub/dist/api.ts", false, false},
+		{"sub/keep.parent", false, false},
+		{"sub/parent-excl.txt", false, false},
+		{"sub/drop.sub", false, true},
+		{"sub/sub-excl.txt", false, true},
+		{"sub/drop.global", false, true},
+		{"after/dist", true, true},
+		{"after/parent-excl.txt", false, true},
 	})
 }

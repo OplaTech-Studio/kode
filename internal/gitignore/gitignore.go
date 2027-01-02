@@ -21,20 +21,24 @@ const maxFileBytes = 256 * 1024
 // Stack holds the rules that apply where a walk of root is.
 type Stack struct {
 	root   *os.Root
+	global []rule
 	layers []layer
 }
 
-// layer is the rules of one file, for the paths below dir.
+// layer is the rules of one file, for the paths below dir. When reset is true,
+// dir is a nested git repository root whose rules replace those of outer repos.
 type layer struct {
 	dir   string
+	reset bool
 	rules []rule
 }
 
-// New returns the rules at the top of root: its .gitignore, and below it in
-// priority the texts of git's exclude files, lowest first.
-func New(root *os.Root, excludes []string) *Stack {
-	s := &Stack{root: root}
-	for _, text := range excludes {
+// New returns the rules at the top of root: its .gitignore, below it in
+// priority any repository exclude texts (lowest first), and below all of them
+// the user's global exclude text (which also applies inside nested repos).
+func New(root *os.Root, globalExclude string, repoExcludes ...string) *Stack {
+	s := &Stack{root: root, global: parse(globalExclude)}
+	for _, text := range repoExcludes {
 		s.add("", parse(text))
 	}
 	s.add("", load(root, ".gitignore"))
@@ -47,9 +51,67 @@ func (s *Stack) add(dir string, rules []rule) {
 	}
 }
 
-// Enter adds the .gitignore of a directory the walk goes into.
+// Enter adds the .gitignore of a directory the walk goes into. If slashDir has
+// its own .git metadata (a submodule or nested repo), parent repository rules
+// stop at slashDir and the nested repo's info/exclude and .gitignore take over.
 func (s *Stack) Enter(slashDir string) {
-	s.add(slashDir, load(s.root, filepath.Join(filepath.FromSlash(slashDir), ".gitignore")))
+	dirOS := filepath.FromSlash(slashDir)
+	if nested, exclude := nestedRepoExclude(s.root, slashDir, dirOS); nested {
+		s.layers = append(s.layers, layer{dir: slashDir, reset: true, rules: exclude})
+	}
+	s.add(slashDir, load(s.root, filepath.Join(dirOS, ".gitignore")))
+}
+
+// nestedRepoExclude reports whether slashDir is a nested git repository or
+// submodule and, when its info/exclude lies inside root, returns its rules.
+func nestedRepoExclude(root *os.Root, slashDir, dirOS string) (bool, []rule) {
+	dotGit := filepath.Join(dirOS, ".git")
+	info, err := root.Lstat(dotGit)
+	if err != nil {
+		return false, nil
+	}
+	if info.IsDir() {
+		f, err := root.Open(dotGit)
+		if err != nil {
+			return false, nil
+		}
+		names, _ := f.Readdirnames(1)
+		_ = f.Close()
+		if len(names) == 0 {
+			return false, nil
+		}
+		return true, load(root, filepath.Join(dotGit, "info", "exclude"))
+	}
+	if !info.Mode().IsRegular() {
+		return false, nil
+	}
+	return true, submoduleExcludeInRoot(root, slashDir, dotGit)
+}
+
+func submoduleExcludeInRoot(root *os.Root, slashDir, dotGit string) []rule {
+	f, err := root.OpenFile(dotGit, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(f, maxFileBytes))
+	if err != nil {
+		return nil
+	}
+	line, _, _ := strings.Cut(string(raw), "\n")
+	spec, ok := strings.CutPrefix(strings.TrimSpace(line), "gitdir:")
+	if !ok {
+		return nil
+	}
+	spec = strings.TrimSpace(spec)
+	if spec == "" || path.IsAbs(spec) || filepath.IsAbs(spec) {
+		return nil
+	}
+	target := filepath.FromSlash(path.Clean(path.Join(slashDir, filepath.ToSlash(spec))))
+	if !filepath.IsLocal(target) {
+		return nil
+	}
+	return load(root, filepath.Join(target, "info", "exclude"))
 }
 
 // EnterBelow enters every directory from the top down to slashDir, for a walk
@@ -76,8 +138,22 @@ func (s *Stack) Ignored(slashPath string, isDir bool) bool {
 		}
 		s.layers = s.layers[:n-1]
 	}
+	start := 0
+	for i := len(s.layers) - 1; i >= 0; i-- {
+		if s.layers[i].reset && slashPath != s.layers[i].dir {
+			start = i
+			break
+		}
+	}
 	ignored := false
-	for _, l := range s.layers {
+	if len(s.global) > 0 {
+		rel := slashPath
+		if len(s.layers) > 0 && s.layers[start].reset && s.layers[start].dir != "" {
+			rel = strings.TrimPrefix(rel, s.layers[start].dir+"/")
+		}
+		ignored = applyRules(ignored, s.global, gitPath(rel), isDir)
+	}
+	for _, l := range s.layers[start:] {
 		rel := slashPath
 		if l.dir != "" {
 			if rel == l.dir {
@@ -85,11 +161,15 @@ func (s *Stack) Ignored(slashPath string, isDir bool) bool {
 			}
 			rel = strings.TrimPrefix(rel, l.dir+"/")
 		}
-		rel = gitPath(rel)
-		for _, r := range l.rules {
-			if r.matches(rel, isDir) {
-				ignored = !r.negated
-			}
+		ignored = applyRules(ignored, l.rules, gitPath(rel), isDir)
+	}
+	return ignored
+}
+
+func applyRules(ignored bool, rules []rule, rel string, isDir bool) bool {
+	for _, r := range rules {
+		if r.matches(rel, isDir) {
+			ignored = !r.negated
 		}
 	}
 	return ignored

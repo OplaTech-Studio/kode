@@ -638,7 +638,8 @@ func (s *sharedFSState) ignoreRules(root *os.Root, startRel string) *gitignore.S
 	if root != s.wsRoot {
 		ws.ProjectRoot = "" // an added directory has its own .git/info/exclude
 	}
-	rules := gitignore.New(root, config.GitExcludeRules(ws))
+	global, repo := config.GitExcludeRules(ws)
+	rules := gitignore.New(root, global, repo)
 	if rules.EnterBelow(filepath.ToSlash(startRel)) {
 		return nil
 	}

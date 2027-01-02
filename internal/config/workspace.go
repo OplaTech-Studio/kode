@@ -236,10 +236,15 @@ func detectGitRoots(resolvedCWD string) (projectRoot, worktreeRoot string, err e
 // submodule (no commondir) or an unreadable file, makes the worktree its own
 // project.
 func resolveGitFileProjectRoot(worktreeDir string) string {
-	if _, common, ok := LinkedWorktreeGitDir(worktreeDir); ok {
+	if common, ok := linkedWorktreeCommonDir(worktreeDir); ok {
 		return filepath.Dir(common)
 	}
 	return worktreeDir
+}
+
+func linkedWorktreeCommonDir(worktreeDir string) (string, bool) {
+	_, common, ok := LinkedWorktreeGitDir(worktreeDir)
+	return common, ok
 }
 
 // LinkedWorktreeGitDir returns the admin dir (<common>/worktrees/<name>) and

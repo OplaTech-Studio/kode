@@ -32,7 +32,6 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
-	"github.com/OplaTech-Studio/kode/internal/gitignore"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
@@ -314,7 +313,7 @@ func (idx *Indexer) beginSync(ctx context.Context) (*syncRun, error) {
 	if err != nil {
 		return nil, err
 	}
-	walked, err := walkCandidates(ctx, idx.wsRoot, guards, gitignore.New(idx.wsRoot, config.GitExcludeRules(idx.ws)), idx.denied(idx.authorizer), idx.maxFiles, defaultMaxIndexedFileBytes)
+	walked, err := walkCandidates(ctx, idx.wsRoot, guards, newIgnoreStack(idx.wsRoot, idx.ws), idx.denied(idx.authorizer), idx.maxFiles, defaultMaxIndexedFileBytes)
 	if err != nil {
 		return nil, err
 	}

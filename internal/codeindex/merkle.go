@@ -326,6 +326,11 @@ func (w *candidateWalk) isUnknownBinary(slashRel string) bool {
 // between.
 type FileStamp = fileStat
 
+func newIgnoreStack(root *os.Root, ws config.WorkspacePaths) *gitignore.Stack {
+	global, repo := config.GitExcludeRules(ws)
+	return gitignore.New(root, global, repo)
+}
+
 // SourceStamps stamps every file below root that match accepts, by its
 // slash-separated path. It leaves out what the index does: ignored files,
 // secret files, links and sub-agent worktrees.
@@ -334,7 +339,7 @@ func SourceStamps(ctx context.Context, ws config.WorkspacePaths, root *os.Root, 
 	if err != nil {
 		return nil, err
 	}
-	walked, err := walkCandidates(ctx, root, guards, gitignore.New(root, config.GitExcludeRules(ws)), func(string) bool { return false }, math.MaxInt, math.MaxInt64)
+	walked, err := walkCandidates(ctx, root, guards, newIgnoreStack(root, ws), func(string) bool { return false }, math.MaxInt, math.MaxInt64)
 	if err != nil {
 		return nil, err
 	}
