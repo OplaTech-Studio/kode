@@ -193,8 +193,8 @@ func TestWhatRanAfterItsRefusalIsTold(t *testing.T) {
 	}
 	page("1. ./send · nobody answered in time") // it failed, so what it was for is still to be done
 	r.exit = 0
-	page("1. ./send · it ran later · nobody answered in time")
-	page("1. ./send · it ran later")
+	page("1. ./send · nobody answered in time · it ran later")
+	page("1. ./send · nobody answered in time · it ran later")
 	if n := len(r.app.story(t.Context(), true, time.Now()).of(diaryRan)); n != 1 {
 		t.Errorf("it is noted %d times", n)
 	}
@@ -232,6 +232,23 @@ func TestWhatTheUserCannotLetRun(t *testing.T) {
 				t.Errorf("it ran %q and says %v, want %q", r.ran, err, tc.want)
 			}
 		})
+	}
+}
+
+// The button and the number are for what can still run as it was refused. In the morning another turn has
+// often changed a file that it uses, and nobody could know why kode did not let it run.
+func TestTheRecapSaysWhatCannotRunAsItWas(t *testing.T) {
+	t.Parallel()
+	r := newRefusingRig(t, false)
+	r.write("send.sh", "curl https://example.com\n")
+	r.refuse(ui.ShellPrompt{Command: "sh send.sh"})
+	page := func() string { return r.app.story(t.Context(), true, time.Now()).lay(200) }
+	if got := page(); !strings.Contains(got, "1. sh send.sh") {
+		t.Errorf("it cannot run:\n%s", got)
+	}
+	r.write("send.sh", "curl https://example.org\n")
+	if got := page(); strings.Contains(got, "1. ") || strings.Contains(got, "/recap allow") || !strings.Contains(got, "· send.sh has changed since: tell kode to do it again") {
+		t.Errorf("it can run as another one:\n%s", got)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -101,10 +102,26 @@ func (a *app) mayRunNow(h happened) error {
 		return errors.New("your rules do not let it run: " + plan.Reason)
 	}
 	held := a.SandboxStatus.Available && !a.Authorizer.SandboxOff() && !a.Authorizer.Bypasses()
-	if h.Sum != a.sumOf(h.Asked.Action) || held == h.Asked.Unheld {
-		return errors.New("what it runs, or the sandbox, has changed since it was refused: ask kode to do it again, and it is judged anew")
+	const again = ": tell kode to do it again, and it is judged anew"
+	if held == h.Asked.Unheld {
+		return errors.New("the sandbox is not as it was then" + again)
 	}
-	return nil
+	if h.Sum == a.sumOf(h.Asked.Action) {
+		return nil
+	}
+	var names []string
+	if a.Tools != nil {
+		for _, file := range a.Tools.CommandFiles(h.Asked.Action) {
+			names = append(names, filepath.Base(file.Path))
+		}
+	}
+	switch len(names) {
+	case 0:
+		return errors.New("what it runs has changed since" + again)
+	case 1:
+		return errors.New(ui.TermSafe(names[0]) + " has changed since" + again)
+	}
+	return errors.New("one of " + firstNames(names) + " has changed since" + again)
 }
 
 // recapAllow is /recap allow: a command that the second model has refused runs after all, right behind

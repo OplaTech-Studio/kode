@@ -212,7 +212,9 @@ func TestAGoalThatIsStoppedIsNotDone(t *testing.T) {
 	said := func(message, want string) {
 		t.Helper()
 		r.send(id, message)
-		r.wait(id, want, func(row fleet.Session) bool { return row.State == fleet.Completed && strings.HasPrefix(row.Summary, want) })
+		r.wait(id, want, func(row fleet.Session) bool {
+			return row.State == fleet.Completed && strings.HasPrefix(row.Summary, want)
+		})
 	}
 	said("leave it", "goal not reached · Did: ") // or nobody would find it again in the lists
 	r.send(id, "/goal stop")

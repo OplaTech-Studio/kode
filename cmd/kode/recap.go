@@ -62,6 +62,14 @@ func (a *app) story(ctx context.Context, all bool, now time.Time) story {
 	s := story{now: now, since: now, happened: a.diary.read(a.sessionID())}
 	whole, edited := s.happened, s.of(diaryFile)
 	s.canRun = eachOnce(slices.DeleteFunc(s.of(diaryRefused), func(h happened) bool { return h.Asked == nil }))
+	for i := range s.canRun {
+		if a.Authorizer == nil {
+			break
+		}
+		if err := a.mayRunNow(s.canRun[i].happened); err != nil {
+			s.canRun[i].stale = err.Error()
+		}
+	}
 	if !all {
 		from := sinceWhen(s.happened)
 		s.before = slices.ContainsFunc(s.happened[:from], func(h happened) bool { return h.Kind != diaryTyped })
@@ -272,7 +280,11 @@ func lastIndex(all []happened, kind string) int {
 // waitsForUser is what goes on only once the user has done something.
 func (a *app) waitsForUser(ctx context.Context, all []happened) (out []string) {
 	if i := lastIndex(all, diaryGoal); i >= 0 && all[i].Bad && a.hasGoal(a.sessionID()) { // else the user has dropped it
-		out = append(out, "the goal is not reached, "+all[i].Why+": "+all[i].What+" · /goal resume goes on with it")
+		why := strings.TrimLeft(strings.TrimPrefix(all[i].Why, "not reached"), ":, ")
+		if why != "" {
+			why = ", " + why
+		}
+		out = append(out, "the goal is not reached"+why+" at "+clockOf(all[i])+": "+all[i].What+" · /goal resume goes on with it")
 	}
 	for _, kind := range []string{"swarm", "teamwork"} {
 		b, err := a.teamBoard(ctx, kind)
@@ -305,6 +317,7 @@ func (s story) of(kind string) (out []happened) {
 type refusal struct {
 	happened
 	times int
+	stale string // why it may not run as it was any more, "" while it may
 }
 
 // eachOnce has each refusal once, the last one of its kind with its reason, in the place of the first.
@@ -312,10 +325,10 @@ func eachOnce(all []happened) (out []refusal) {
 	for _, h := range all {
 		i := slices.IndexFunc(out, func(r refusal) bool { return r.same(h) })
 		if i < 0 {
-			out = append(out, refusal{h, 1})
+			out = append(out, refusal{happened: h, times: 1})
 			continue
 		}
-		out[i] = refusal{h, out[i].times + 1}
+		out[i] = refusal{happened: h, times: out[i].times + 1}
 	}
 	return out
 }
@@ -359,8 +372,8 @@ func (s story) lay(width int) string {
 	}
 	done, failed := s.ended()
 	part("needs you", s.waits)
-	part("failed", failed)
 	part("done", done)
+	part("failed", failed)
 	part("where its changes are", s.place)
 	part("its changes", s.taken)
 	part("refused", s.notAllowed())
@@ -372,7 +385,7 @@ func (s story) lay(width int) string {
 func (s story) ended() (out, failed []string) {
 	for _, h := range s.of(diaryGoal) {
 		if !h.Bad {
-			out = append(out, "✓ goal "+h.Why+": "+h.What)
+			out = append(out, "✓ goal "+h.Why+" at "+clockOf(h)+": "+h.What)
 		}
 	}
 	if s.dropped != "" {
@@ -473,29 +486,34 @@ const outsideAgain = "what the sandbox refused: tell kode to run it outside of i
 func (s story) notAllowed() (out []string) {
 	offered, all := false, eachOnce(s.of(diaryRefused))
 	for i, r := range all {
-		mark := "   "
+		mark, stale := "   ", ""
 		ran := slices.ContainsFunc(s.of(diaryLet), func(h happened) bool { return h.What == r.What && h.At >= r.At })
 		if n := 1 + slices.IndexFunc(s.canRun, func(c refusal) bool { return c.same(r.happened) }); n > 0 && !ran {
-			offered, mark = true, fmt.Sprintf("%d. ", n)
+			if stale = s.canRun[n-1].stale; stale == "" {
+				offered, mark = true, fmt.Sprintf("%d. ", n)
+			}
 		}
 		if i >= 2*recapMost {
 			continue // only counted
 		}
-		row := mark + ui.WithoutMiddle(ui.ClipOneLine(r.What, 0), recapName)
+		row := mark + ui.WithoutMiddle(ui.ClipOneLine(r.What, 0), 2*recapName)
 		if r.times > 1 {
 			row += fmt.Sprintf(" · %d times", r.times)
 		}
+		after := "" // what came of it stands behind why it was refused, or the one reads as if it were the other
 		if ran {
-			row += " · you let it run"
+			after = " · you let it run"
 		} else if slices.ContainsFunc(s.of(diaryRan), func(h happened) bool { return h.What == r.What && h.At >= r.At }) {
-			row += " · it ran later"
+			after = " · it ran later"
+		} else if stale != "" {
+			after = " · " + stale
 		}
 		if r.By != "" {
 			row += " · by " + r.By + ":"
 		} else {
 			row += " ·"
 		}
-		out = append(out, strings.TrimSuffix(row+" "+r.Why, ": ")) // the user need not say why
+		out = append(out, strings.TrimRight(row+" "+r.Why, ": ·")+after) // the user need not say why
 	}
 	if more := len(all) - 2*recapMost; more > 0 {
 		out = append(out, fmt.Sprintf("   and %d more", more))
@@ -509,13 +527,24 @@ func (s story) notAllowed() (out []string) {
 	return out
 }
 
-// brokeOff stands behind a number of turns when n of them broke off, which a goal does not count.
-func brokeOff(n int) string {
-	if n == 0 {
-		return ""
+// turnsOf counts turns, of which some broke off. Nobody counts these among the turns of a goal.
+func turnsOf(all, broke int) string {
+	whole := all - broke
+	if broke == 0 || whole <= 0 {
+		whole = max(1, all)
 	}
-	return fmt.Sprintf(" (%d broke off)", n)
+	out := fmt.Sprintf("%d %s", whole, textutil.Plural(whole, "turn", "turns"))
+	switch {
+	case broke == 0:
+		return out
+	case all <= broke:
+		return out + " that broke off"
+	}
+	return fmt.Sprintf("%s and %d that broke off", out, broke)
 }
+
+// clockOf is when h was, by the clock on the wall.
+func clockOf(h happened) string { return time.UnixMilli(h.At).Format("15:04") }
 
 func (s story) used() []string {
 	var total happened
@@ -537,7 +566,7 @@ func (s story) used() []string {
 	}
 	var out []string
 	if len(turns) > 0 {
-		row := fmt.Sprintf("%d %s%s, %s at work", max(1, whole), textutil.Plural(max(1, whole), "turn", "turns"), brokeOff(cut), plainDuration(max(time.Second, time.Duration(total.Took)*time.Millisecond).Round(time.Second)))
+		row := fmt.Sprintf("%s, %s at work", turnsOf(whole, cut), plainDuration(max(time.Second, time.Duration(total.Took)*time.Millisecond).Round(time.Second)))
 		if total.Cost > 0 {
 			row = fmt.Sprintf("$%.2f · ", total.Cost) + row
 		}

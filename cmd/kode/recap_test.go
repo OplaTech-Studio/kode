@@ -54,18 +54,18 @@ func TestTheRecapOfANight(t *testing.T) {
 	const want = `since you wrote "/goal check=\"make test\" the shop works", 10h19m ago
 /recap all tells what was before
 
-failed
-  agent tester: Error: the key has no right
-
 done
-  ✓ goal reached: the shop works
+  ✓ goal reached at CLOCK: the shop works
   1 agent is done
   1 refused command that you let run is done
   2 files edited, +115 -3: shop.go +100 -0 · cart.go +15 -3
   1 commit: abc1234 feat: a cart
 
+failed
+  agent tester: Error: the key has no right
+
 refused
-  curl https://example.com · 2 times · you let it run · by the second model: still sends code away
+  curl https://example.com · 2 times · by the second model: still sends code away · you let it run
   rm -rf data · by a rule: deny_commands has rm
   2. npm publish · by the second model: nobody asked for that
   git commit -m cart · by the sandbox: index.lock: Permission denied
@@ -74,12 +74,13 @@ refused
   what the sandbox refused: tell kode to run it outside of it, and it asks you first
 
 used
-  $3.50 · 2 turns (1 broke off), 2h at work · 2M tokens in (90% cached), 40k out
+  $3.50 · 1 turn and 1 that broke off, 2h at work · 2M tokens in (90% cached), 40k out
   waited 30m for the provider: the quota is used up`
-	if got != want {
+	reached := slices.IndexFunc(d.read("one"), func(h happened) bool { return h.Kind == diaryGoal })
+	if want := strings.Replace(want, "CLOCK", clockOf(d.read("one")[reached]), 1); got != want {
 		t.Errorf("it tells\n%s\nwant\n%s", got, want)
 	}
-	if all := a.story(t.Context(), true, clock).lay(100); !strings.HasPrefix(all, "the whole session, ") || !strings.Contains(all, "$4.50 · 3 turns") {
+	if all := a.story(t.Context(), true, clock).lay(100); !strings.HasPrefix(all, "the whole session, ") || !strings.Contains(all, "$4.50 · 2 turns and 1 that broke off") {
 		t.Errorf("all of it tells\n%s", all)
 	}
 	d.session = func() string { return "another" }
@@ -196,7 +197,7 @@ func TestTheRecapTellsLongCommandsApart(t *testing.T) {
 	}
 	d.note(happened{Kind: diaryLet, What: in + "rm one"})
 	got := (story{happened: d.read("one")}).notAllowed()
-	if len(got) != 2 || !strings.Contains(got[0], "rm one · you let it run") || !strings.Contains(got[1], "rm two · by ") {
+	if len(got) != 2 || !strings.Contains(got[0], "rm one · by the second model: it deletes · you let it run") || !strings.Contains(got[1], "rm two · by ") {
 		t.Errorf("not allowed: %q", got)
 	}
 }
