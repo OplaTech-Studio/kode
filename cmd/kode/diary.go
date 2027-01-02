@@ -222,6 +222,10 @@ func (d *diary) called(agentName, tool string, args json.RawMessage, out tools.C
 		}
 		d.note(happened{Kind: diaryRefused, What: plainToolLabel(tool, string(args)), Why: ui.FailureReason(why), By: who})
 	}
+	if out.UserRejected && tool != "ask_user" && tool != "plan_submit" && out.Feedback != ui.NobodyAnswered &&
+		!slices.ContainsFunc(refusesItself, func(begin string) bool { return strings.HasPrefix(out.Feedback, begin) }) {
+		d.note(happened{Kind: diaryRefused, What: plainToolLabel(tool, string(args)), Why: out.Feedback, By: "you"})
+	}
 	for _, change := range out.Changes {
 		_, added, removed := ui.DiffText(change.OldContent, change.NewContent)
 		d.note(happened{Kind: diaryFile, What: change.Path, By: by, Added: added, Removed: removed})

@@ -336,11 +336,12 @@ func TestIntegrationTheRecapSaysWhatIsNotCommitted(t *testing.T) {
 	put(t, r.repo, "deep/one.txt", "1\n", 0o644)
 	put(t, r.repo, "two.txt", "2\n", 0o644)
 	put(t, r.repo, "mine.txt", "of the user\n", 0o644)
-	if got := recap(); !strings.Contains(got, heading+here+"deep/one.txt, two.txt") || strings.Contains(got, "mine.txt") {
+	const others = " · changed meanwhile, by a command or by you: mine.txt" // kode cannot know which
+	if got := recap(); !strings.Contains(got, heading+here+"deep/one.txt, two.txt"+others) {
 		t.Errorf("with two new files:\n%s", got)
 	}
 	goal := &goalLoop{pin: noPin, app: r.app, sessionID: "one", goal: "all is well", began: time.Now().Add(-time.Minute)}
-	if got := goal.end("reached"); !strings.HasSuffix(got, "\nits changes are "+here+"deep/one.txt, two.txt · /diff shows all changes") {
+	if got := goal.end("reached"); !strings.HasSuffix(got, "\nits changes are "+here+"deep/one.txt, two.txt"+others+" · /diff shows all changes") {
 		t.Errorf("the goal ends with %q", got)
 	}
 	goal.goal, goal.began = "one that has changed nothing", time.Now().Add(time.Minute)

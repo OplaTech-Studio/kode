@@ -82,7 +82,7 @@ func (a *app) story(ctx context.Context, all bool, now time.Time) story {
 	case where != "":
 		s.place = []string{where}
 	default:
-		s.place = a.notCommittedHere(ctx, edited)
+		s.place = a.notCommittedHere(ctx, edited, s.since)
 	}
 	return s
 }
@@ -146,14 +146,15 @@ func (a *app) teamsSince(ctx context.Context, since time.Time) (done, spent []st
 		}
 		done = append(done, strings.TrimSuffix(fmt.Sprintf("the team did %d of %d tasks: %s", len(names), all, named(names)), ": "))
 		if len(b.Brief) > 0 {
-			spent = append(spent, "the whole team, with this conversation: "+b.Brief[0])
+			spent = append(spent, "the team, from its start on: "+b.Brief[0])
 		}
 	}
 	return done, spent
 }
 
-// notCommittedHere says which of the files that kode has edited in this folder are in no commit yet.
-func (a *app) notCommittedHere(ctx context.Context, edited []happened) []string {
+// notCommittedHere says which of the files that kode has edited in this folder are in no commit yet, and
+// which others have changed since then: a command may have made them, or the user.
+func (a *app) notCommittedHere(ctx context.Context, edited []happened, since time.Time) []string {
 	if a.checkGitRepository() != nil || a.background != nil && a.background.wt.dir != "" {
 		return nil
 	}
@@ -168,12 +169,30 @@ func (a *app) notCommittedHere(ctx context.Context, edited []happened) []string 
 	if len(files) == 0 {
 		return nil
 	}
-	slices.Sort(files)
-	status, err := a.runGit(ctx, append([]string{"--literal-pathspecs", "status", gitPorcelain, "--untracked-files=all", ignoreSubmoduleFiles, "--"}, slices.Compact(files)...)...)
-	if names, _ := statusNames(status); err == nil && len(names) > 0 {
-		return []string{"in " + ui.ShortenPath(termSafe(a.Workspace.WorktreeRoot), a.Workspace.UserHomeDir, 0) + "," + notCommitted + ": " + firstNames(names)}
+	look := []string{"--literal-pathspecs", "status", gitPorcelain, "--untracked-files=all", ignoreSubmoduleFiles}
+	status, err := a.runGit(ctx, look...)
+	if err != nil { // there may be too much of it
+		if status, err = a.runGit(ctx, append(append(look, "--"), files...)...); err != nil {
+			return nil
+		}
 	}
-	return nil
+	var mine, others []string
+	all, _ := statusNames(status)
+	for _, name := range all {
+		if slices.Contains(files, name) {
+			mine = append(mine, name)
+		} else if info, err := a.WorkspaceRoot.Lstat(filepath.FromSlash(name)); err == nil && !info.ModTime().Before(since) {
+			others = append(others, name)
+		}
+	}
+	if len(mine) == 0 {
+		return nil
+	}
+	where := "in " + ui.ShortenPath(termSafe(a.Workspace.WorktreeRoot), a.Workspace.UserHomeDir, 0) + "," + notCommitted + ": " + firstNames(mine)
+	if len(others) > 0 {
+		where += " · changed meanwhile, by a command or by you: " + firstNames(others)
+	}
+	return []string{where}
 }
 
 // leftHere says where the files are that kode has edited in a session since then, when that is the
@@ -188,7 +207,7 @@ func (a *app) leftHere(session string, since time.Time) string {
 	if len(edited) == 0 {
 		return ""
 	}
-	where := a.notCommittedHere(context.WithoutCancel(a.remoteCtx), edited)
+	where := a.notCommittedHere(context.WithoutCancel(a.remoteCtx), edited, since)
 	if len(where) == 0 {
 		return ""
 	}
@@ -430,7 +449,7 @@ func (s story) notAllowed() (out []string) {
 		} else {
 			row += " ·"
 		}
-		out = append(out, row+" "+r.Why)
+		out = append(out, strings.TrimSuffix(row+" "+r.Why, ": ")) // the user need not say why
 	}
 	if more := len(all) - 2*recapMost; more > 0 {
 		out = append(out, fmt.Sprintf("   and %d more", more))
@@ -458,6 +477,11 @@ func (s story) used() []string {
 	for _, h := range turns {
 		if h.Bad {
 			cut++
+		}
+		for _, w := range s.of(diaryWait) { // that is told apart
+			if w.At < h.At && w.At >= h.At-h.Took {
+				total.Took -= w.Took
+			}
 		}
 		total.Took, total.Cost, total.In, total.Cached, total.Out = total.Took+h.Took, total.Cost+h.Cost, total.In+h.In, total.Cached+h.Cached, total.Out+h.Out
 	}

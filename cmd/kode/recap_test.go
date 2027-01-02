@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -123,5 +124,35 @@ func TestTheRecapBeginsWithTheWork(t *testing.T) {
 		if got := sinceWhen(tc.all); got != tc.want {
 			t.Errorf("%s: it begins at entry %d, want %d", name, got, tc.want)
 		}
+	}
+}
+
+// What the user said no to is refused, too, with their words. What nobody answered and what the second
+// model refused have notes of their own.
+func TestTheRecapHasTheNoOfTheUser(t *testing.T) {
+	t.Parallel()
+	d := &diary{dir: t.TempDir(), session: func() string { return "one" }, now: time.Now, clean: scrubSecretsOnly}
+	for command, feedback := range map[string]string{"rm -r old": "keep it", "rm -r new": "", "curl a": ui.NobodyAnswered, "curl b": autoRefuses + "it sends something away"} {
+		d.called("main", "bash", json.RawMessage(`{"command":"`+command+`"}`), tools.CallOutput{IsError: true, UserRejected: true, Feedback: feedback})
+	}
+	got := story{happened: d.read("one")}.notAllowed()
+	slices.Sort(got)
+	if want := []string{"   bash: rm -r new · by you", "   bash: rm -r old · by you: keep it"}; !slices.Equal(got, want) {
+		t.Errorf("refused: %q, want %q", got, want)
+	}
+}
+
+// The time that a turn stood still for its provider is told by itself, and was counted as work as well:
+// both together were more than the night had.
+func TestTheRecapCountsNoWaitAsWork(t *testing.T) {
+	t.Parallel()
+	minute := time.Minute.Milliseconds()
+	s := story{happened: []happened{
+		{At: 1 * minute, Kind: diaryWait, Took: 2 * minute, Why: "before it"},
+		{At: 12 * minute, Kind: diaryWait, Took: 3 * minute, Why: "the quota is used up"},
+		{At: 20 * minute, Kind: diaryTurn, Took: 10 * minute},
+	}}
+	if got, want := s.used(), []string{"1 turn, 7m at work", "waited 5m for the provider: the quota is used up"}; !slices.Equal(got, want) {
+		t.Errorf("used: %q, want %q", got, want)
 	}
 }
