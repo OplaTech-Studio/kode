@@ -251,7 +251,7 @@ func (x fitIndex) lastTime(ctx context.Context, start, here string, before []byt
 }
 
 func (x fitIndex) diff(ctx context.Context, from, to string) ([]byte, error) {
-	return x.git(ctx, nil, "diff", "--binary", "--full-index", "--find-renames", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", from, to)
+	return x.git(ctx, nil, "diff", "--unified=3", "--binary", "--full-index", "--find-renames", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", from, to)
 }
 
 func (x fitIndex) changes(ctx context.Context, from, to string) (gitChanges, error) {

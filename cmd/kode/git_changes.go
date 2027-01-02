@@ -133,7 +133,7 @@ func (a *app) patchSince(ctx context.Context, wt taskWorktree, base string) (git
 	}
 	defer copied.drop()
 	diff := func(how ...string) (procgroup.Result, error) {
-		args := append([]string{"diff", "--find-renames", "--no-color", "--no-ext-diff", "--no-textconv",
+		args := append([]string{"diff", "--unified=3", "--find-renames", "--no-color", "--no-ext-diff", "--no-textconv",
 			"--submodule=short", ignoreSubmoduleFiles, "--src-prefix=a/", "--dst-prefix=b/"}, how...)
 		return a.rawGit(ctx, wt.dir, wt.gitArgs(append(args, base, "--")...), nil, copied.env)
 	}

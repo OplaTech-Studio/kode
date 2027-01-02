@@ -167,3 +167,43 @@ func TestAnAgentHearsWhatItsWorktreeDoesNotHave(t *testing.T) {
 		t.Errorf("one that does not: %q, %v", out, err)
 	}
 }
+
+// With diff.context at 0 a patch has no lines around a change, and git apply takes one in the
+// middle of a file for none that fits.
+func TestChangesFitWhateverContextTheUserWantsToSee(t *testing.T) {
+	r := newTreeRig(t)
+	r.notices()
+	r.git(r.repo, "config", "diff.context", "0")
+	if err := r.app.Authorizer.SetMode(agent.ModeAuto); err != nil {
+		t.Fatal(err)
+	}
+	edit := func(dir, was, now string) {
+		t.Helper()
+		put(t, dir, "api/a.txt", strings.Replace(r.read(dir, "api/a.txt"), was, now, 1), 0o644)
+	}
+	name, dir := r.task()
+	edit(dir, "three", "THREE")
+	if out := r.run("apply " + name); !strings.Contains(out, "applied 1 file") {
+		t.Errorf("of a task: %q", out)
+	}
+	h := &teamHost{app: r.app, run: team.Run{ID: "res7"}, dir: t.TempDir(), wake: func() {}, refresh: func() {}, saved: map[string]int64{}}
+	tree, err := h.openTree(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ann, err := tree.Place(t.Context(), "ann")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.git(r.repo, "checkout", "--", ".")
+	edit(ann, "five", "FIVE")
+	if _, err := tree.Submit(t.Context(), "ann", anything); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := h.Deliver(t.Context()); err != nil {
+		t.Errorf("of a team: %q, %v", out, err)
+	}
+	if got := r.read(r.repo, "api/a.txt"); got != "one\ntwo\nthree\nfour\nFIVE\nsix\nseven\n" {
+		t.Errorf("the checkout has %q", got)
+	}
+}
