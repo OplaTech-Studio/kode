@@ -213,7 +213,7 @@ func (v *fleetView) row(row fleet.Session) ui.SessionRow {
 	out.Facts = []string{
 		row.ID + " · " + model + " · " + row.Provider + " · " + modeName(row.Mode) + " mode",
 		place,
-		usageText(row, false) + " · limits: " + limitsText(row.Limits),
+		usageText(row, false) + " · limits of the session: " + limitsText(row.Limits),
 	}
 	if row.AttachedBy != "" {
 		out.Facts = append(out.Facts, "open in "+row.AttachedBy)

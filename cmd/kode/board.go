@@ -116,7 +116,7 @@ func (a *app) pageBoard(ctx context.Context) (b ui.PageBoard, live, ok bool) {
 func swarmBoard(s team.Snapshot) ui.TeamBoard {
 	b := ui.TeamBoard{
 		Title: "swarm · " + s.Run.Goal, Lead: team.Lead,
-		Facts: append([]string{spent(s.Used.CostUSD, s.Run.Limits.CostUSD, s.Used.InputTokens), usedOf(int(s.Worked.Minutes()), s.Run.Limits.Minutes) + " min"},
+		Facts: append([]string{ofTeam(s.Used.CostUSD, s.Run.Limits.CostUSD, s.Used.InputTokens), usedOf(int(s.Worked.Minutes()), s.Run.Limits.Minutes) + " min"},
 			tokenFacts(s.Used.InputTokens, s.Used.CachedTokens, s.Used.OutputTokens, s.Used.Counted(), s.Run.Limits.InputTokens)...),
 		Brief: inShort(spent(s.Used.CostUSD, 0, s.Used.InputTokens), shareOf(s.Used.CostUSD, s.Run.Limits.CostUSD), shareOf(s.Worked.Minutes(), float64(s.Run.Limits.Minutes)), shareOf(float64(s.Used.Counted()), float64(s.Run.Limits.InputTokens))),
 	}
@@ -144,7 +144,7 @@ func tokenFacts(in, cached, out, counted, limit int) []string {
 	}
 	facts := []string{sent, ui.FormatTokens(out) + " out"}
 	if limit > 0 {
-		facts = append(facts, percent(shareOf(float64(counted), float64(limit)))+" of the token limit")
+		facts = append(facts, percent(shareOf(float64(counted), float64(limit)))+" of its tokens")
 	}
 	return facts
 }
@@ -179,6 +179,10 @@ func spent(used, limit float64, tokens int) string {
 	}
 	return fmt.Sprintf("$%.2f", used)
 }
+
+// ofTeam is spent for the board, which counts what the team has used since it began. The session that has
+// it, in the list of them all, costs more: what was said before, and what kode asks beside it.
+func ofTeam(used, limit float64, tokens int) string { return "team " + spent(used, limit, tokens) }
 
 func usedOf(used, limit int) string {
 	if limit > 0 {
@@ -380,7 +384,7 @@ func (t *teamworkUI) board(ctx context.Context) (ui.TeamBoard, error) {
 func teamworkBoard(o teamwork.Overview) ui.TeamBoard {
 	b := ui.TeamBoard{
 		Title: "teamwork · " + o.Goal, Stages: teamwork.Stages,
-		Facts: append([]string{spent(o.Usage.CostUSD, o.Limits.USD, int(o.Usage.InputTokens)), usedOf(int(o.Active.Minutes()), o.Limits.Minutes) + " min"},
+		Facts: append([]string{ofTeam(o.Usage.CostUSD, o.Limits.USD, int(o.Usage.InputTokens)), usedOf(int(o.Active.Minutes()), o.Limits.Minutes) + " min"},
 			tokenFacts(int(o.Usage.InputTokens), int(o.Usage.CachedTokens), int(o.Usage.OutputTokens), int(o.Usage.Counted()), int(o.Limits.Tokens))...),
 		Brief: inShort(spent(o.Usage.CostUSD, 0, int(o.Usage.InputTokens)), shareOf(o.Usage.CostUSD, o.Limits.USD), shareOf(o.Active.Minutes(), float64(o.Limits.Minutes)), shareOf(float64(o.Usage.Counted()), float64(o.Limits.Tokens))),
 	}

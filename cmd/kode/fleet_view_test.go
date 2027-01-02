@@ -205,7 +205,7 @@ func TestTheListSaysWhereASessionWorksAndWhatItUsed(t *testing.T) {
 			"fix the login test", "working", "Editing login.go",
 			"a11111 · test-main high · default · accept edits mode",
 			"branch worktree-session-a11111 in " + ui.ShortenPath(wt, r.app.Workspace.UserHomeDir, 0),
-			"3 requests · 12.4k in (1k cached) · 800 out · $0.42 · limits: 30 steps a turn · 30m0s a turn",
+			"3 requests · 12.4k in (1k cached) · 800 out · $0.42 · limits of the session: 30 steps a turn · 30m0s a turn",
 			"open in tty1 (process 42)",
 			"the test passes now",
 		} {
@@ -230,7 +230,7 @@ func TestTheListSaysWhereASessionWorksAndWhatItUsed(t *testing.T) {
 		text := rowText(row)
 		for _, want := range []string{
 			"in " + row.Dir + " itself, without a copy",
-			"1 request · 900 in (0 cached) · 100 out · limits: none",
+			"1 request · 900 in (0 cached) · 100 out · limits of the session: none",
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("the row does not say %q:\n%s", want, text)

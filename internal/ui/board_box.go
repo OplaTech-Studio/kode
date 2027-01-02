@@ -149,7 +149,7 @@ func narrowFacts(facts []string, w int) string {
 		}
 	}
 	drop(func(s string) bool { return strings.HasSuffix(s, " tokens in") })
-	drop(func(s string) bool { return strings.HasSuffix(s, " of the token limit") })
+	drop(func(s string) bool { return strings.HasSuffix(s, " of its tokens") })
 	for len(kept) > 1 && uniseg.StringWidth(shown()) > w {
 		kept = kept[:len(kept)-1]
 	}

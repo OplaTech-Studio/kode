@@ -112,7 +112,7 @@ func (f boardFrame) head() []string {
 		}
 	}
 	// The title keeps half the line, so the facts must fit in the other half.
-	facts := narrowFacts(f.data.Facts, max(0, f.width-f.width/2-2))
+	facts := narrowFacts(f.data.Facts, f.width/2)
 	room := f.width - uniseg.StringWidth(facts) - 2
 	title = ellipsize(title, max(10, room))
 	out := []string{clipStyled(f.st.Bold(title)+strings.Repeat(" ", max(2, f.width-uniseg.StringWidth(title)-uniseg.StringWidth(facts)))+f.st.Dim(facts), f.width)}
