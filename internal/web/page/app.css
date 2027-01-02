@@ -920,7 +920,7 @@ svg.ic-xs { width: 14px; height: 14px; }
   color: var(--ink-2);
 }
 .rail-card-summary .cut { min-width: 0; flex: 0 1 auto; }
-.rail-summary-meta { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail-summary-meta { flex: 0 0 auto; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rail-open-badge {
   display: inline-flex;
   align-items: center;
@@ -1013,7 +1013,7 @@ svg.ic-xs { width: 14px; height: 14px; }
   font-size: 0.90625rem;
   line-height: 1.58;
   color: var(--ink);
-  white-space: break-spaces;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
   tab-size: 4;
   overflow-x: hidden;
