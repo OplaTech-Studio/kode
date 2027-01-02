@@ -235,7 +235,7 @@ const letting = /^\/recap allow \d+$/
 const letsRun = n => {
   const came = open.entries.filter(e => e.kind === 'shown' && e.what === '/recap allow ' + n).map(e => e.text)
   if (came.some(text => text.startsWith('it ran once'))) return el('span', { class: 'foot', text: 'You have let it run.' })
-  if (came.some(text => text.endsWith('it is judged anew'))) return el('span', { class: 'foot', text: 'It cannot run as it was any more.' })
+  if (came.some(text => / has changed since: tell kode to do it again| as it was then: tell kode to do it again/.test(text))) return el('span', { class: 'foot', text: 'It cannot run as it was any more.' })
   return el('button', { class: 'link', text: 'Let it run after all', 'aria-label': `Let it run after all, number ${n}`, onclick: () => sendOnce('/recap allow ' + n) })
 }
 
@@ -403,11 +403,13 @@ function tail(t) {
   const out = away && cut(), key = JSON.stringify([waiting, works, t.status.state, t.status.waiting, goal, doing, out])
   if (e.key === key) return
   e.key = key
+  const end = atEnd() && !holdsText() // a second message that waits stood below the question, out of sight
   e.replaceChildren(...waiting.flatMap(m => [me({ ...m, text: letting.test(m.text) ? 'Let the refused command run after all' : m.text }), el('p', { class: 'foot wait', text: !m.sent ? out ? 'Not there yet, as ' + out : 'Sending' : !t.status.inTurn ? 'Sent' : letting.test(m.text) ? 'kode asks you about it after this turn' : /^\/[\w-]+(\s|$)/.test(m.text) ? 'Read after this turn' : 'Read after this step' })]),
     ...limit ? [el('p', { class: 'said' }, el('span', { text: t.status.summary }))] : [], ...works || goal || pause || beside ? [el('p', { class: 'busy' }, doing && axolotl(), el('span', {},
       doing && doing[0].toUpperCase() + doing.slice(1), works && !pause && el('span', { class: 'num', id: 'clock' }), again && !away && el('span', { id: 'again' }), later && !t.status.inTurn && !away && [' ', el('button', { class: 'link', text: 'Go on now', onclick: () => send('Go on.') })],
       goal && el('span', { class: 'foot cut', text: `Goal, ${goal.turn}: ${goal.goal}` })))] : [])
   tick()
+  if (end) box().scrollTop = box().scrollHeight
 }
 
 // unheard is called when the computer does not answer any more, and when it does again.

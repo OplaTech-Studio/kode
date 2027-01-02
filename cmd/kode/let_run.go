@@ -102,7 +102,7 @@ func (a *app) mayRunNow(h happened) error {
 		return errors.New("your rules do not let it run: " + plan.Reason)
 	}
 	held := a.SandboxStatus.Available && !a.Authorizer.SandboxOff() && !a.Authorizer.Bypasses()
-	const again = ": tell kode to do it again, and it is judged anew"
+	const again = ": tell kode to do it again · if that is refused too, you can let it run"
 	if held == h.Asked.Unheld {
 		return errors.New("the sandbox is not as it was then" + again)
 	}
