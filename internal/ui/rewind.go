@@ -24,7 +24,7 @@ const (
 	choiceRewindConversation Choice = 22
 
 	maxRewindBodyRows = 16
-	rewindShellNote   = "Changes made by shell commands (bash or !) are not captured."
+	rewindShellNote   = "What shell commands changed (bash or !) is not put back."
 )
 
 // RewindTurnSummary describes one conversation turn for the /rewind picker.
@@ -63,12 +63,12 @@ func (p *Prompter) PickRewindTurn(ctx context.Context, turns []RewindTurnSummary
 	}
 	items := make([]PickItem, len(turns))
 	for i, t := range turns {
-		items[i] = PickItem{
-			Detail: fmt.Sprintf("turn %-3d %s", t.Turn, formatRewindFileCount(t.ChangedFiles)),
-			Label:  truncateRewindPreview(t.Prompt, 72),
+		items[i] = PickItem{Detail: fmt.Sprintf("turn %d", t.Turn), Label: truncateRewindPreview(t.Prompt, 72)}
+		if t.ChangedFiles > 0 {
+			items[i].Note = formatRewindFileCount(t.ChangedFiles) + " changed"
 		}
 	}
-	idx, ok, err := p.Pick(ctx, "Rewind to before a turn", items)
+	idx, ok, err := p.Pick(ctx, "Go back to before which message?", items)
 	if err != nil || !ok || idx < 0 || idx >= len(turns) {
 		return 0, false, err
 	}
@@ -76,25 +76,20 @@ func (p *Prompter) PickRewindTurn(ctx context.Context, turns []RewindTurnSummary
 }
 
 // PickRewindMode asks whether to rewind both code and conversation, code only,
-// or conversation only, in a boxed arrow-key dialog.
+// or conversation only, in a boxed arrow-key dialog. It is for a turn since which there is
+// something of both to take back.
 func (p *Prompter) PickRewindMode(ctx context.Context, turn RewindTurnSummary, turnsRemoved, totalChangedFiles int) (RewindMode, error) {
 	if !p.CanAnswer() {
 		return RewindCancel, nil
 	}
 	defer p.begin("")()
 
-	scopeParts := []string{}
-	if turnsRemoved > 0 {
-		scopeParts = append(scopeParts, fmt.Sprintf("%d %s", turnsRemoved, textutil.Plural(turnsRemoved, "turn", "turns")))
-	}
-	scopeParts = append(scopeParts, formatRewindFileCount(totalChangedFiles))
-
 	rows := []string{
 		fmt.Sprintf("turn %d: %s", turn.Turn, truncateRewindPreview(turn.Prompt, 72)),
-		"scope:  " + strings.Join(scopeParts, " · "),
+		fmt.Sprintf("since then: %d %s, %s changed", turnsRemoved, textutil.Plural(turnsRemoved, "turn", "turns"), formatRewindFileCount(totalChangedFiles)),
 	}
 	choice, _, err := p.editor.runDialog(ctx, &approvalDialog{
-		title:    fmt.Sprintf("Rewind · before turn %d", turn.Turn),
+		title:    fmt.Sprintf("Go back to before turn %d", turn.Turn),
 		body:     indented(func(w int) []string { return proseRows(w, rows...) }),
 		notes:    []string{rewindShellNote},
 		question: "What do you want to rewind?",
@@ -161,11 +156,11 @@ func (p *Prompter) ConfirmRewind(ctx context.Context, req RewindConfirmPrompt) (
 		question = "Restore workspace files to before this turn?"
 	case RewindConversationOnly:
 		yesLabel = "Yes, rewind conversation"
-		question = "Truncate conversation history to before this turn?"
+		question = "Go back to before this message?"
 	}
 
 	choice, _, err := p.editor.runDialog(ctx, &approvalDialog{
-		title: fmt.Sprintf("Confirm rewind · before turn %d", req.Turn),
+		title: fmt.Sprintf("Go back to before turn %d", req.Turn),
 		body: indented(func(w int) []string {
 			return p.rewindConfirmRows(req, w)
 		}),
@@ -194,16 +189,16 @@ func (p *Prompter) rewindConfirmRows(req RewindConfirmPrompt, width int) []strin
 			out = append(out, proseRows(width, "conversation: compacted earlier turns (history unchanged)")...)
 		}
 	}
+	if len(req.Files) == 0 {
+		return append(out, proseRows(width, "files: kode has edited none since then")...)
+	}
 	if req.Mode == RewindBoth || req.Mode == RewindCodeOnly {
-		if len(req.Files) == 0 {
-			out = append(out, p.styles.Dim("files: no file changes captured"))
-			return out
-		}
 		for _, f := range req.Files {
 			out = append(out, p.formatRewindFileRow(f, width)...)
 		}
+		return out
 	}
-	return out
+	return append(out, proseRows(width, "files: stay as they are")...)
 }
 
 func (p *Prompter) formatRewindFileRow(f RewindFileSummary, width int) []string {

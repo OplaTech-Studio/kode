@@ -390,7 +390,7 @@ func TestInteractiveREPLDoubleEscAndSlashRewindFlow(t *testing.T) {
 
 	// Trigger rewind via Esc-Esc (\x1b\x1b) on the empty prompt!
 	send("\x1b\x1b")
-	waitFor("rewind turn picker", func(s string) bool { return strings.Contains(s, "Rewind to before a turn") })
+	waitFor("rewind turn picker", func(s string) bool { return strings.Contains(s, "Go back to before which message?") })
 	// Enter selects top item (turn 2).
 	send("\r")
 	waitFor("rewind mode dialog", func(s string) bool { return strings.Contains(s, "What do you want to rewind?") })
@@ -672,17 +672,32 @@ func TestRewindCommandRefusesUnknownTurnsAndTreatsCancelAsCancel(t *testing.T) {
 		feed = newKeyFeed(t)
 		u.prompter = feed.prompter()
 		done := startRewindCommand(u, "")
-		feed.see(t, "Rewind to before a turn")
+		feed.see(t, "Go back to before which message?")
 		feed.press(t, key)
 		if out, err := awaitRewind(t, done); err != nil || out != "cancelled" {
 			t.Errorf("picker with %q = %q, %v; want cancelled", key, out, err)
 		}
 	}
+	// Where kode has edited no file there is nothing to choose.
+	feed = newKeyFeed(t)
+	u.prompter = feed.prompter()
+	done := startRewindCommand(u, "3")
+	feed.see(t, "files: kode has edited none since then")
+	feed.see(t, "Go back to before this message?")
+	feed.press(t, "n")
+	if out, err := awaitRewind(t, done); err != nil || out != "cancelled" || strings.Contains(feed.out.String(), "Code only") {
+		t.Errorf("without a changed file: %q, %v on\n%s", out, err, feed.out.String())
+	}
+
+	work := newRewindRig(t)
+	work.runTurn(t, "work", turnWrite{"notes.txt", "from kode\n"})
+	wrote := work.ui()
+	wrote.onConversationRewound = u.onConversationRewound
 	for _, key := range []string{"\x1b", "\x03", "4"} {
 		feed = newKeyFeed(t)
-		u.prompter = feed.prompter()
-		done := startRewindCommand(u, "")
-		feed.see(t, "Rewind to before a turn")
+		wrote.prompter = feed.prompter()
+		done := startRewindCommand(wrote, "")
+		feed.see(t, "Go back to before which message?")
 		feed.press(t, "\r")
 		feed.see(t, "What do you want to rewind?")
 		feed.press(t, key)
@@ -692,9 +707,9 @@ func TestRewindCommandRefusesUnknownTurnsAndTreatsCancelAsCancel(t *testing.T) {
 	}
 	for _, key := range []string{"n", "\x1b", "\x03"} {
 		feed = newKeyFeed(t)
-		u.prompter = feed.prompter()
-		done := startRewindCommand(u, "")
-		feed.see(t, "Rewind to before a turn")
+		wrote.prompter = feed.prompter()
+		done := startRewindCommand(wrote, "")
+		feed.see(t, "Go back to before which message?")
 		feed.press(t, "\r")
 		feed.see(t, "What do you want to rewind?")
 		feed.press(t, "1")
@@ -704,7 +719,7 @@ func TestRewindCommandRefusesUnknownTurnsAndTreatsCancelAsCancel(t *testing.T) {
 			t.Errorf("confirm dialog with %q = %q, %v; want cancelled", key, out, err)
 		}
 	}
-	if len(r.session.History()) != original || len(rewound) != 0 {
+	if len(r.session.History()) != original || len(work.sess.History()) != 2 || len(rewound) != 0 {
 		t.Errorf("a cancelled rewind changed the conversation: %d messages, prompts %q", len(r.session.History()), rewound)
 	}
 }
@@ -755,7 +770,7 @@ func TestRewindOfACompactedTurnRestoresOnlyWhatTheCheckpointHolds(t *testing.T) 
 	t.Parallel()
 	ctx := context.Background()
 
-	t.Run("conversation only says the turn was compacted", func(t *testing.T) {
+	t.Run("only its files are offered", func(t *testing.T) {
 		r := newCompactedRewindRig(t)
 		u := r.ui()
 		plain, err := u.command(ctx, "")
@@ -765,14 +780,14 @@ func TestRewindOfACompactedTurnRestoresOnlyWhatTheCheckpointHolds(t *testing.T) 
 		feed := newKeyFeed(t)
 		u.prompter = feed.prompter()
 		done := startRewindCommand(u, "")
-		feed.see(t, "Rewind to before a turn")
+		feed.see(t, "Go back to before which message?")
 		feed.see(t, "(compacted turn)")
 		feed.press(t, "\x1b[B\x1b[B\r")
-		feed.see(t, "What do you want to rewind?")
-		feed.press(t, "3")
+		feed.see(t, "Restore workspace files to before this turn?")
+		feed.press(t, "n")
 		out, err := awaitRewind(t, done)
-		if err != nil || out != "turn 1 was already compacted; only its file checkpoint remains" {
-			t.Fatalf("/rewind conversation-only on turn 1 = %q, %v", out, err)
+		if err != nil || out != "cancelled" || strings.Contains(feed.out.String(), "What do you want to rewind?") {
+			t.Fatalf("/rewind on turn 1 = %q, %v on\n%s", out, err, feed.out.String())
 		}
 		for _, name := range []string{"a.txt", "b.txt"} {
 			if _, err := os.Stat(filepath.Join(r.repo, name)); err != nil {
@@ -787,7 +802,7 @@ func TestRewindOfACompactedTurnRestoresOnlyWhatTheCheckpointHolds(t *testing.T) 
 		}
 	})
 
-	t.Run("both on a compacted turn restores its files and keeps the conversation", func(t *testing.T) {
+	t.Run("its files go back and the conversation stays", func(t *testing.T) {
 		r := newCompactedRewindRig(t)
 		u := r.ui()
 		var rewound []string
@@ -795,10 +810,8 @@ func TestRewindOfACompactedTurnRestoresOnlyWhatTheCheckpointHolds(t *testing.T) 
 		feed := newKeyFeed(t)
 		u.prompter = feed.prompter()
 		done := startRewindCommand(u, "")
-		feed.see(t, "Rewind to before a turn")
+		feed.see(t, "Go back to before which message?")
 		feed.press(t, "\x1b[B\x1b[B\r")
-		feed.see(t, "What do you want to rewind?")
-		feed.press(t, "1")
 		feed.see(t, "Restore workspace files to before this turn?")
 		feed.press(t, "y")
 		out, err := awaitRewind(t, done)
@@ -816,7 +829,7 @@ func TestRewindOfACompactedTurnRestoresOnlyWhatTheCheckpointHolds(t *testing.T) 
 	})
 }
 
-func TestRewindCodeOnlyWithoutChangesAndWithOnlyUnrestorableFiles(t *testing.T) {
+func TestRewindWithoutChangesAndWithOnlyUnrestorableFiles(t *testing.T) {
 	t.Parallel()
 
 	t.Run("no file changes captured", func(t *testing.T) {
@@ -825,16 +838,16 @@ func TestRewindCodeOnlyWithoutChangesAndWithOnlyUnrestorableFiles(t *testing.T) 
 		feed := newKeyFeed(t)
 		u.prompter = feed.prompter()
 		done := startRewindCommand(u, "")
-		feed.see(t, "Rewind to before a turn")
+		feed.see(t, "Go back to before which message?")
 		feed.press(t, "\r")
-		feed.see(t, "What do you want to rewind?")
-		feed.press(t, "2")
+		feed.see(t, "Go back to before this message?")
+		feed.press(t, "y")
 		out, err := awaitRewind(t, done)
-		if err != nil || out != "no file changes captured from turn 3 onward (changes made by bash or ! are not captured)" {
-			t.Fatalf("/rewind code-only = %q, %v", out, err)
+		if err != nil || out != "✓ rewound to before turn 3 (rewound conversation)" {
+			t.Fatalf("/rewind = %q, %v", out, err)
 		}
-		if len(r.session.History()) != before {
-			t.Errorf("the conversation has %d messages, want %d", len(r.session.History()), before)
+		if len(r.session.History()) != before-2 {
+			t.Errorf("the conversation has %d messages, want %d", len(r.session.History()), before-2)
 		}
 	})
 
@@ -849,20 +862,21 @@ func TestRewindCodeOnlyWithoutChangesAndWithOnlyUnrestorableFiles(t *testing.T) 
 		feed := newKeyFeed(t)
 		u.prompter = feed.prompter()
 		done := startRewindCommand(u, "")
-		feed.see(t, "Rewind to before a turn")
+		feed.see(t, "Go back to before which message?")
 		feed.press(t, "\r")
-		feed.see(t, "What do you want to rewind?")
-		feed.press(t, "2")
+		feed.see(t, "1 file cannot be restored")
+		feed.see(t, "Yes, rewind conversation (no restorable files)")
+		feed.press(t, "y")
 		out, err := awaitRewind(t, done)
-		want := "cannot restore files from turn 1 onward:\n  [warn] notes.txt: not restorable (modified outside kode's file tools)"
+		want := "✓ rewound to before turn 1 (rewound conversation, skipped 1 not restorable)\n  [warn] notes.txt: not restorable (modified outside kode's file tools)"
 		if err != nil || out != want {
-			t.Fatalf("/rewind code-only on an outside edit = %q, %v; want %q", out, err, want)
+			t.Fatalf("/rewind on an outside edit = %q, %v; want %q", out, err, want)
 		}
 		if got, _ := os.ReadFile(notesPath); string(got) != "from outside\n" {
 			t.Errorf("notes.txt changed to %q", string(got))
 		}
-		if len(r.sess.History()) != 2 {
-			t.Errorf("conversation has %d messages, want 2", len(r.sess.History()))
+		if len(r.sess.History()) != 0 {
+			t.Errorf("conversation has %d messages, want none", len(r.sess.History()))
 		}
 	})
 }
@@ -893,7 +907,7 @@ func TestRewindBothRestoresRestorableFilesAndReportsSkippedOnes(t *testing.T) {
 	feed := newKeyFeed(t)
 	u.prompter = feed.prompter()
 	done := startRewindCommand(u, "")
-	feed.see(t, "Rewind to before a turn")
+	feed.see(t, "Go back to before which message?")
 	feed.press(t, "\r")
 	feed.see(t, "What do you want to rewind?")
 	feed.press(t, "1")
@@ -948,7 +962,7 @@ func TestRewindReportsABrokenCheckpointStoreAndACancelledRestore(t *testing.T) {
 		feed := newKeyFeed(t)
 		u.prompter = feed.prompter()
 		done := startRewindCommand(u, "")
-		feed.see(t, "Rewind to before a turn")
+		feed.see(t, "Go back to before which message?")
 		feed.press(t, "\r")
 		out, err := awaitRewind(t, done)
 		if err == nil || out != "" || !strings.Contains(err.Error(), "checkpoints path is not a regular directory") {

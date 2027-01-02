@@ -95,13 +95,24 @@ func (u *rewindUI) command(ctx context.Context, rawArgs string) (string, error) 
 		return "", err
 	}
 
-	mode, err := u.prompter.PickRewindMode(ctx, selected.summary(), turnsRemoved, len(plan.Files))
-	if err != nil || mode == ui.RewindCancel {
-		return leaveRewind(err)
+	var mode ui.RewindMode
+	switch { // what has no effect is not asked about
+	case !selected.hasConversation: // it stays, and so do the checkpoints of its turns
+		mode = ui.RewindCodeOnly
+	case len(plan.Files) == 0:
+		mode = ui.RewindConversationOnly
+	case plan.RestorableCount() == 0: // and it is said why no file goes back
+		mode = ui.RewindBoth
+	default:
+		if mode, err = u.prompter.PickRewindMode(ctx, selected.summary(), turnsRemoved, len(plan.Files)); err != nil || mode == ui.RewindCancel {
+			return leaveRewind(err)
+		}
 	}
-	mode, blocked := adjustRewindMode(selected, mode, plan)
-	if blocked != "" {
-		return blocked, nil
+	if mode == ui.RewindCodeOnly && len(plan.Files) == 0 {
+		return fmt.Sprintf("kode has edited no files since turn %d, and what was said in it is a part of the summary by now", selected.turn), nil
+	}
+	if mode == ui.RewindCodeOnly && plan.RestorableCount() == 0 {
+		return formatUnrestorableReport(selected.turn, plan.Files), nil
 	}
 
 	confirmed, err := u.prompter.ConfirmRewind(ctx, ui.RewindConfirmPrompt{
@@ -138,24 +149,6 @@ func (u *rewindUI) rewindPlan(sessID string, selected rewindTurnEntry) (tools.Re
 		return tools.RestorePlan{}, nil
 	}
 	return u.app.Tools.PlanRestore(sessID, selected.turn)
-}
-
-func adjustRewindMode(selected rewindTurnEntry, mode ui.RewindMode, plan tools.RestorePlan) (ui.RewindMode, string) {
-	if !selected.hasConversation {
-		if mode == ui.RewindConversationOnly {
-			return mode, fmt.Sprintf("turn %d was already compacted; only its file checkpoint remains", selected.turn)
-		}
-		mode = ui.RewindCodeOnly // the conversation stays, and so do the checkpoints of its turns
-	}
-	if mode == ui.RewindCodeOnly {
-		if len(plan.Files) == 0 {
-			return mode, fmt.Sprintf("no file changes captured from turn %d onward (changes made by bash or ! are not captured)", selected.turn)
-		}
-		if plan.RestorableCount() == 0 {
-			return mode, formatUnrestorableReport(selected.turn, plan.Files)
-		}
-	}
-	return mode, ""
 }
 
 func rewindFileSummaries(files []tools.RestoreFilePlan) []ui.RewindFileSummary {

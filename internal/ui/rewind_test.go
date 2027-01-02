@@ -148,7 +148,7 @@ func TestPrompterRewindPickerAndDialogs(t *testing.T) {
 			t.Parallel()
 			kb := newKeyboard()
 			scr := newScreen(kb,
-				step{question: "Rewind to before a turn", keys: "\x1b[B\r"},
+				step{question: "Go back to before which message?", keys: "\x1b[B\r"},
 				step{question: "What do you want to rewind?", keys: "1"},
 				step{question: "Do you want to proceed with this rewind?", keys: "y"},
 			)
@@ -201,6 +201,8 @@ func TestPrompterRewindPickerAndDialogs(t *testing.T) {
 			}
 			for _, want := range []string{
 				"shell commands",
+				"2 files changed",
+				"since then: 2 turns, 2 files changed",
 				"pkg/a.go",
 				"+3",
 				"-5",
