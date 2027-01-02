@@ -722,14 +722,32 @@ func (r *Router) outsideGit(ctx context.Context) bool {
 }
 
 func (r *Router) handleHelp(_ context.Context, args string) (Result, error) {
+	if said, one, err := r.helpOn(args); one || err != nil {
+		return Result{Handled: true, Output: said}, err
+	}
 	lay := r.helpPage(args)
 	return Result{Handled: true, Output: lay(r.resultWidth()), Lay: lay}, nil
+}
+
+// helpOn is what /help says of one command, whose name or other name is asked. one is false for the
+// pages of helpPage.
+func (r *Router) helpOn(asked string) (said string, one bool, err error) {
+	name := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(asked)), "/")
+	if name == "" || slices.Contains([]string{"graph", "memory graph", "guide", "artifacts", artifactAlias}, name) {
+		return "", false, nil
+	}
+	for _, s := range r.Commands() {
+		if s.Name == canonicalName(name) {
+			return strings.TrimSpace("/"+s.Name+" "+s.ArgHint) + "\n" + s.Description, true, nil
+		}
+	}
+	return "", false, fmt.Errorf("there is no command /%s · /help lists them, /help guide tells how kode works", ui.TermSafe(name))
 }
 
 // helpPage is what /help shows about topic, for any width.
 func (r *Router) helpPage(topic string) func(width int) string {
 	switch strings.TrimPrefix(strings.ToLower(strings.TrimSpace(topic)), "/") {
-	case "graph", "memory", "memory graph":
+	case "graph", "memory graph":
 		return func(width int) string {
 			return "memory graph keys (/memory graph):\n" + ui.FormatMemoryGraphKeys(width)
 		}

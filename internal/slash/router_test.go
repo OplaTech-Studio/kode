@@ -1032,3 +1032,22 @@ func TestSlashRouterRewindCommand(t *testing.T) {
 		t.Fatalf("/rewind 2 = (%+v, %v), gotArgs=%q", res, err, gotArgs)
 	}
 }
+
+// Who asks for help on one command gets that, by any of its names, and is not shown the whole list as if
+// it had been misread.
+func TestHelpOnOneCommand(t *testing.T) {
+	t.Parallel()
+	sr := slash.NewRouter(slash.Options{})
+	for asked, want := range map[string]string{"model": "/model", "/model": "/model", "Quit": "/quit", "exit": "/quit"} {
+		res, err := sr.Dispatch(context.Background(), "/help "+asked)
+		if err != nil || !strings.HasPrefix(res.Output, want) || strings.Count(res.Output, "\n") != 1 {
+			t.Errorf("/help %s says %q, %v", asked, res.Output, err)
+		}
+	}
+	if _, err := sr.Dispatch(context.Background(), "/help flying"); err == nil || !strings.Contains(err.Error(), "there is no command /flying") {
+		t.Errorf("of a command that is not there: %v", err)
+	}
+	if res, err := sr.Dispatch(context.Background(), "/help guide"); err != nil || strings.Count(res.Output, "\n") < 10 {
+		t.Errorf("/help guide: %q, %v", res.Output, err)
+	}
+}
