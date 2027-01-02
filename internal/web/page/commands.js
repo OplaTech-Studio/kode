@@ -1,5 +1,5 @@
 // The models and the commands that a session offers, and the list of commands over the field.
-import { el } from './ui.js'
+import { composes, el } from './ui.js'
 import { ask } from './api.js'
 
 // offersOf fetches them once for a conversation t, or a folder in which one may begin, and calls then
@@ -74,7 +74,7 @@ function choose(c) {
 
 // menuKey does what a key does in the open list, and reports whether it was for the list.
 export function menuKey(e) {
-  if (e.target !== field || !shown.length || menu()?.hidden || e.isComposing) return false
+  if (e.target !== field || !shown.length || menu()?.hidden || composes(e)) return false
   const typed = field.value.slice(1)
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') at = (at + (e.key === 'ArrowDown' ? 1 : shown.length - 1)) % shown.length
   else if (e.key === 'Tab' && !e.shiftKey || e.key === 'Enter' && !e.shiftKey && shown[at].name !== typed) {

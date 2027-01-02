@@ -73,8 +73,14 @@ export const asksAgain = said => {
   return why && why[0].toUpperCase() + why.slice(1)
 }
 
+// composes is a key of an input method in the middle of a word. Safari calls the one that ends the word an
+// ordinary enter, and tells it only by this old number.
+export const composes = e => e.isComposing || e.keyCode === 229
+
+// sends listens for the keys that send what is written: enter where there is a keyboard, and
+// with ctrl or cmd everywhere.
 export const sends = act => e => {
-  if (e.key !== 'Enter' || e.isComposing || !(e.ctrlKey || e.metaKey) && (e.shiftKey || !mouse.matches)) return
+  if (e.key !== 'Enter' || composes(e) || !(e.ctrlKey || e.metaKey) && (e.shiftKey || !mouse.matches)) return
   e.preventDefault()
   act()
 }

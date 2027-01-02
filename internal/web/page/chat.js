@@ -1,6 +1,6 @@
 // One conversation: Direction A reading in Direction B frame, inline approvals,
 // and the composer with separate Mode and Model choosers.
-import { $, agree, announce, asksAgain, briefly, calm, clock, closeSheet, copies, el, icon, makeAxo, mouse, named, onSheetClose, pastTense, renderFileChips, sends, settle, sheet, shortModelName, sure, until, was } from './ui.js'
+import { $, agree, announce, asksAgain, briefly, calm, clock, closeSheet, composes, copies, el, icon, makeAxo, mouse, named, onSheetClose, pastTense, renderFileChips, sends, settle, sheet, shortModelName, sure, until, was } from './ui.js'
 import { wasKeyboardOpenFor } from './keyboard.js'
 import { setChatDrop } from './drop.js'
 import { ask } from './api.js'
@@ -1126,5 +1126,5 @@ addEventListener('keydown', e => {
     openModel()
     return
   }
-  if (e.key === 'Escape' && !e.isComposing && open && !open.asks && works() && !hasMessage() && !isChooserOpen()) stop()
+  if (e.key === 'Escape' && !composes(e) && open && !open.asks && works() && !hasMessage() && !isChooserOpen()) stop()
 })

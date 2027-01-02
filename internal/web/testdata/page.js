@@ -568,6 +568,20 @@ async function long() {
   check('also when all of it has come anew', shown() < most, shown())
 }
 
+// composed is a word of an input method, which enter ends. Safari says of that key only that it is 229.
+async function composed() {
+  await open('a')
+  const text = await wait('the field', () => $('#text'))
+  text.value = 'nihon'
+  text.dispatchEvent(new Event('input', { bubbles: true }))
+  const enter = keyCode => text.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, keyCode, bubbles: true, cancelable: true }))
+  enter(229)
+  await new Promise(done => setTimeout(done, 300))
+  check('the enter that ends a word sends nothing', text.value === 'nihon', text.value)
+  enter(13)
+  await wait('the message', async () => (await test('sent')).includes('a: nihon'))
+}
+
 // asking is a step that waits for the user: nothing runs then.
 async function asking() {
   await open('a')
@@ -2486,6 +2500,7 @@ try {
   await names()
   await selecting()
   await long()
+  await composed()
   await copied()
   await exactCommand()
   await edgeSwipe()
