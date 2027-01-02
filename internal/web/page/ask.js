@@ -135,16 +135,22 @@ function settlePhrase(q, answer) {
   return 'Allowed.'
 }
 
-function openDeclineSheet(session, q, noOpt, send, kept, keep) {
+function openDeclineSheet(session, q, noOpt, send, keep, onClose) {
   const isDelete = isPermanentDelete(q)
+  const saved = load(session, q.id)?.parts?.[0]?.custom || ''
   const wrong = el('p', { class: 'err', role: 'alert' })
   const input = el('textarea', {
     class: 'sheet-field',
     rows: 3,
     'aria-label': 'What should kode do instead',
     placeholder: 'What should kode do instead? (optional)',
-    value: kept?.[0]?.custom || '',
-    oninput: () => keep([{ custom: input.value.trim() }]),
+    value: saved,
+    oninput: () => {
+      const text = input.value.trim()
+      if (text) keep([{ custom: text }])
+      else localStorage.removeItem(place(session))
+      onClose?.()
+    },
     onkeydown: sends(() => submit()),
   })
   const opened = Date.now()
@@ -181,7 +187,7 @@ function openDeclineSheet(session, q, noOpt, send, kept, keep) {
   requestAnimationFrame(() => input.focus({ preventScroll: true }))
   const reveal = () => { if (d.open) setTimeout(() => input.scrollIntoView({ block: 'center' }), 50) }
   visualViewport?.addEventListener('resize', reveal)
-  d.addEventListener('close', () => { delete d.dataset.forQuestion; visualViewport?.removeEventListener('resize', reveal) }, { once: true })
+  d.addEventListener('close', () => { delete d.dataset.forQuestion; visualViewport?.removeEventListener('resize', reveal); onClose?.() }, { once: true })
 }
 
 function setAxoMood(axo, mood) {
@@ -301,12 +307,13 @@ export function question(session, q, gone, opts = {}) {
       el('span', { class: 'stage-queue-pill num', text: (opts.queueTotal || 1) > 1 ? `1 of ${opts.queueTotal}` : 'Needs you' }))
     const summary = railSummary(q)
     const no = q.options?.at(-1)
+    const declineLabel = () => no.note ? (load(session, q.id)?.parts?.[0]?.custom ? 'Decline… (draft)' : 'Decline…') : 'Decline'
     const declineBtn = no && el('button', {
       type: 'button',
       class: 'btn btn-quiet',
-      text: no.note ? 'Decline…' : 'Decline',
+      text: declineLabel(),
       disabled: off,
-      onclick: () => no.note ? openDeclineSheet(session, q, no, send, kept, keep) : send({ option: no.n }),
+      onclick: () => no.note ? openDeclineSheet(session, q, no, send, keep, () => { declineBtn.textContent = declineLabel() }) : send({ option: no.n }),
     })
     const card = el('article', { class: 'decision-card' },
       el('a', { class: 'decision-origin', href: '#chat/' + encodeURIComponent(session) },
@@ -538,12 +545,13 @@ export function question(session, q, gone, opts = {}) {
     controls = [el('div', { class: 'action-pair', 'data-equal': 'true' }, leave, go)]
   } else {
     const no = q.options?.at(-1), yes = (q.options || []).slice(0, -1)
+    const refusalLabel = () => no.note ? (load(session, q.id)?.parts?.[0]?.custom ? 'Decline… (draft)' : 'Decline…') : 'Decline'
     const refusal = no && el('button', {
       type: 'button',
       class: 'btn btn-quiet',
-      text: no.note ? (kept?.[0]?.custom ? 'Decline… (draft)' : 'Decline…') : 'Decline',
+      text: refusalLabel(),
       disabled: off,
-      onclick: () => no.note ? openDeclineSheet(session, q, no, send, kept, keep) : send({ option: no.n }),
+      onclick: () => no.note ? openDeclineSheet(session, q, no, send, keep, () => { refusal.textContent = refusalLabel() }) : send({ option: no.n }),
     })
     refusalBtn = refusal
     const makeYes = (o, cls, text) => {
