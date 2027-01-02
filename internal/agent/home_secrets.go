@@ -171,23 +171,35 @@ func (c *pathChecker) placeBelow(p string, secret bool) *homePlace {
 	})
 }
 
-// readsSecrets reports whether cmd, which the sandbox does not hold, reads home secrets that
+// searchOptions are the letters of options that take no value and lead a search nowhere else.
+var searchOptions = map[string]string{"grep": "acEFGHhIiLlnoPqrsvwxz", "rg": "acFHIilnoPqsSuvwx", "git": "acEFGhHiIlLnoPpqrvwW"}
+
+// readsSecrets reports whether cmd, which the sandbox does not hold, may read home secrets that
 // it does not name, as a grep of a whole directory does. What git has the user gave it, but
-// git grep --untracked reads the files that it does not have.
+// git grep --untracked reads the files that it does not have. kode is sure of a search only in
+// its plainest form, a pattern and the files behind it: any other option may turn the pattern
+// into a file, or the other way round.
 func (c *pathChecker) readsSecrets(cmd string, args []string) bool {
 	given := cmd == "git" && !(gitVerb(args) == "grep" && slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "--u") }))
 	if given || !readsUnseen(cmd, args) || len(c.homePlaces()) == 0 {
 		return false
 	}
-	named := false
+	if cmd == "git" {
+		args = slices.DeleteFunc(slices.Clone(args[slices.Index(args, "grep")+1:]), func(a string) bool { return a == "--untracked" })
+	}
+	letters := searchOptions[strings.TrimLeft(cmd, "ef")] // egrep and fgrep
+	var words []string
 	for _, arg := range args {
-		places, all := c.operand(arg)
-		if !all || slices.ContainsFunc(places, c.hasSecrets) {
+		if option, is := strings.CutPrefix(arg, "-"); !is {
+			words = append(words, arg)
+		} else if option == "" || strings.Trim(option, letters) != "" {
 			return true
 		}
-		named = named || slices.ContainsFunc(places, func(p string) bool { return pathExists(c.landsAt(p)) })
 	}
-	return !named
+	return len(words) < 2 || slices.ContainsFunc(words[1:], func(file string) bool {
+		places, all := c.operand(file)
+		return !all || slices.ContainsFunc(places, func(p string) bool { return c.hasSecrets(p) || !pathExists(c.landsAt(p)) })
+	})
 }
 
 // operand is what arg of a command names, from wherever that may run. all is false when
@@ -210,14 +222,14 @@ func (c *pathChecker) operand(arg string) (places []string, all bool) {
 }
 
 // leavesAlone reports whether the command of view leaves its word i as it is: what cp copies, and
-// what tar packs.
+// what tar packs, but not the archive that it writes.
 func leavesAlone(view []string, i int) bool {
 	plain := func(a, options string) bool { return strings.Trim(strings.TrimPrefix(a, "-"), options) == "" }
 	switch cmd := normCmd(view[0]); {
 	case cmd == "cp" && i < len(view)-1:
 		return !slices.ContainsFunc(view[1:], func(a string) bool { return len(a) > 1 && a[0] == '-' && !plain(a, "finpvPrRaLH") })
-	case cmd == "tar" && len(view) > 1:
-		return strings.Contains(view[1], "c") && plain(view[1], "cfvzjJph") && !slices.ContainsFunc(view[2:], func(a string) bool { return strings.HasPrefix(a, "-") })
+	case cmd == "tar" && i > 1:
+		return (i > 2 || !strings.Contains(view[1], "f")) && strings.Contains(view[1], "c") && plain(view[1], "cfvzjJph") && !slices.ContainsFunc(view[2:], func(a string) bool { return strings.HasPrefix(a, "-") })
 	}
 	return false
 }

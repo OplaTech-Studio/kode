@@ -33,6 +33,7 @@ func TestCommandsInTheHomeAskToChangeWhatRunsByItself(t *testing.T) {
 		"mv .zshrc notes/", "rm .zshrc", "cp notes/a.md .zprofile", "cp notes/.zshrc .", "mv notes/.zs* .", "ln -sf notes/a.md .zlogin",
 		"mkdir -p .config/systemd/user", "mkdir .config/autostart", "cd .config/fish && echo x > config.fish", "timeout 5 cp notes/a.md .gitconfig",
 		"mv .config c", "rm -r .agents", "cp notes/a.md .agents/skills/x/SKILL.md", "cp -t .config/fish notes/a.md", "tar xf notes/a.tar .zshrc",
+		"tar cf .zshrc notes/a.md", "tar czf .gitconfig notes/a.md",
 	}
 	reads := []string{"cat .zshrc", "head -1 .zshrc", "grep x .zshrc", "ls .agents/skills", "cd .config/fish && cat config.fish"}
 	for _, mode := range []string{"default", "acceptEdits", "auto"} {

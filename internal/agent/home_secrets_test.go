@@ -55,7 +55,12 @@ func TestCommandsInTheHomeAskForItsSecrets(t *testing.T) {
 				"mv notes/.netrc .", "cp notes/.netrc ~", "mv notes/.net* .", "cd notes && mv .netrc ..", "mv notes/home/.config .", "mv .config c", "mv .conf* c", "rm -r .config", "timeout 5 mv .config c",
 			}
 			if off { // else the sandbox hides them
-				asks = append(asks, "grep -r x .", "grep -r x", "grep -rl x ~", "cp -r .config c", "git grep --untracked x", "git grep --untr -e x -- .")
+				asks = append(asks, "grep -r x .", "grep -r x", "grep -rl x ~", "cp -r .config c", "git grep --untracked x", "git grep --untr -e x -- .",
+					// These patterns are names of files, and the whole home is searched.
+					"grep -r notes", "grep -r -e notes -e x", "rg -uuu notes", "rg -uuu -e notes -e x", "git grep --untracked notes", "git grep --untracked -e notes -e x", "git grep --untracked x :/",
+					// kode does not try to know what such options do to the words behind them.
+					"grep -r -v --exclude -e .bashrc", "grep -r -v --exclude-dir -e notes", "rg -uuu -v -g!e notes x", "rg -uuu -v -re notes", "rg -uuu -v -Tperl notes",
+					"rg --replace -e notes", "grep -R x notes", "grep -r -- x notes", "rg x")
 			}
 			for _, cmd := range asks {
 				if plan := auth.EvaluateShell(cmd); plan.Decision == agent.DecisionAllow {
