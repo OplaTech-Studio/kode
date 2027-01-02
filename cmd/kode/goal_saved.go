@@ -131,6 +131,7 @@ func (g *goalLoop) arrive(begins, waits bool) error {
 	g.begin(set, before)
 	g.began, g.past = time.Now().Add(-before.Took), before.Past
 	g.turnBegan, g.turnCost, g.cut = time.Now().Add(-before.TurnTook), g.app.LLMRouter.Summary().TotalCostUSD-before.TurnCost, before.Cut
+	g.running = before.Cut
 	g.asked, g.same, g.idle, g.alone, g.network = before.Asked, before.Same, before.Idle, before.Alone, before.Network
 	g.progress.gotOn(before.Last) // the next failure is measured by it
 	if !begins {

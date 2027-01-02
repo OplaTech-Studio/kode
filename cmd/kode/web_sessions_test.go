@@ -397,7 +397,7 @@ func TestThePageShowsAGoalAndItsEnd(t *testing.T) {
 		return now.Goal != nil && *now.Goal == goalLine{Goal: "name every flag", Turn: "turn 1 of 2", Now: "the model works on it"}
 	})
 	release()
-	const second, end = "goal · turn 2 of 2: the model goes through it once more before it counts", "goal not reached · 2 turns · "
+	const second, end = "goal · turn 2 of 2: the model goes through it once more before it counts", "goal not reached · 2 turns in "
 	ended := func(more int) func(all []fleet.Entry, now sessionStatus) bool {
 		return func(all []fleet.Entry, now sessionStatus) bool {
 			turn := slices.Index(all, fleet.Entry{Kind: fleet.EntryNote, Text: second})

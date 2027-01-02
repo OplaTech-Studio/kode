@@ -170,7 +170,7 @@ func TestAGoalCanGoOnLater(t *testing.T) {
 	send("/goal resume\r")
 	waitForOutput(t, out, "no goal to go on with")
 	send("/goal x2 usd=3 it is done\r")
-	waitForOutput(t, out, "goal not reached · 2 turns · ")
+	waitForOutput(t, out, "goal not reached · 2 turns in ")
 	waitForOutput(t, out, " · /goal resume goes on with it")
 	end()
 
@@ -599,7 +599,7 @@ func TestAGoalWhoseModelNeverAnswersCanBeStopped(t *testing.T) {
 	send("/goal it is done\r")
 	<-asked
 	send("/goal stop\r")
-	waitForOutput(t, out, "goal stopped · 0 turns")
+	waitForOutput(t, out, "goal stopped · 1 turn in ")
 	waitForOutput(t, out, "/goal resume goes on with it")
 	send("/goal stop\r") // nothing goes on now, so it is the goal itself that shall go
 	waitForOutput(t, out, "goal dropped, so /goal resume does not go on with it")
@@ -767,5 +767,35 @@ func TestAGoalThatIsStoppedAsItsTurnEndsDoesNotGoOn(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The line above the box says which turn is at work. One that was begun has cost what it did, so the end
+// counts it as well, and does not count the next one that kode only waits to begin.
+func TestTheEndOfAGoalCountsTheTurnsThatWereBegun(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		does func(g *goalLoop)
+		want string
+	}{
+		"in its first turn":          {func(g *goalLoop) { g.turnBegins() }, "goal stopped · 1 turn in "},
+		"in its second turn":         {func(g *goalLoop) { g.turns = 1; g.turnBegins() }, "goal stopped · 2 turns in "},
+		"after a turn broke off":     {func(g *goalLoop) { g.turnBegins(); g.turnFailed(errors.New("no answer")) }, "goal stopped · 1 turn in "},
+		"while the second one waits": {func(g *goalLoop) { g.turnBegins(); g.turns = 1; g.turnOver(1); g.next = "go on" }, "goal stopped · 1 turn in "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := &app{LLMRouter: &llm.Router{}, Workspace: config.WorkspacePaths{ProjectStateDir: t.TempDir()}}
+			g := &goalLoop{pin: noPin, say: func(string) {}, app: a, active: &activeSession{id: "one"}, ready: make(chan struct{}, 1), retries: llm.LaterTries}
+			set, err := parseGoal("all is well")
+			if err != nil {
+				t.Fatal(err)
+			}
+			g.begin(set, savedGoal{Args: "all is well"})
+			tc.does(g)
+			if got := g.stop(); !strings.HasPrefix(got, tc.want) {
+				t.Errorf("it says %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

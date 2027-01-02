@@ -70,6 +70,7 @@ type goalLoop struct {
 	failed      int       // turns in a row that broke off
 	beside      bool      // it waits for agents beside the conversation
 	cut         bool      // its turn was cut to move the session, and goes on
+	running     bool      // a turn has begun and is not over
 	retries     []time.Duration
 
 	began, turnBegan time.Time
@@ -283,6 +284,7 @@ func (g *goalLoop) turnFailed(err error) {
 		g.over(g.spentAll())
 		return
 	case unsent(err) && (g.next != "" || g.beside):
+		g.running = false
 		return // a message of the user's, in front of the next turn of the goal
 	case endsTheRest(err) || unsent(err):
 		g.saysOf(g.stop(), "")
@@ -575,12 +577,13 @@ func (g *goalLoop) turnBegins() {
 	if !g.cut {
 		g.turnBegan, g.turnCost = time.Now(), g.app.LLMRouter.Summary().TotalCostUSD
 	}
-	g.cut = false
+	g.cut, g.running = false, true
 	g.showStatus(cmp.Or(g.now, "the model works on it"))
 }
 
 // turnOver notes what came of the turn with this number.
 func (g *goalLoop) turnOver(number int) {
+	g.running = false
 	g.past = append(g.past, ui.GoalTurn{
 		Number: number, Took: time.Since(g.turnBegan), Cost: g.app.LLMRouter.Summary().TotalCostUSD - g.turnCost, Came: g.came,
 	})
@@ -605,7 +608,20 @@ func (a *app) goalPage() string {
 	return st.Page(time.Now()) + "\n`/goal stop` ends it."
 }
 
+// countBegun counts a turn that has begun and did not come to its end: the line above the box names
+// it all the while, and it costs what the others do.
+func (g *goalLoop) countBegun(how string) {
+	if g.running {
+		g.came = how
+		g.turnOver(g.turns + 1)
+	}
+	if n := len(g.past); n > 0 {
+		g.turns = max(g.turns, g.past[n-1].Number)
+	}
+}
+
 func (g *goalLoop) end(how string) string {
+	g.countBegun(how)
 	turns, later, dropped := g.turns, "", g.app.goalDropped.Swap(false)
 	if g.app.hasGoal(g.sessionID) {
 		if dropped || strings.HasPrefix(how, "reached") {
@@ -629,7 +645,7 @@ func (g *goalLoop) end(how string) string {
 		}
 		g.app.diary.note(h)
 		_, totals, _ = strings.Cut(over.Totals(over.Ended), " · ")
-		totals = " · " + totals
+		totals = " in " + totals // from its beginning, and /recap says how long it was at work
 	}
 	g.goal, g.next, g.failed, g.due, g.beside, g.began = "", "", 0, time.Time{}, false, time.Time{}
 	g.app.goalEnds.Store(false)
