@@ -280,23 +280,29 @@ func (m *Manager) locations(ctx context.Context, req QueryRequest, f openFile) (
 	if err != nil {
 		return "", err
 	}
+	var lines []string
+	for _, loc := range locs {
+		if m.hiddenURI(req.Authorizer, loc.URI) {
+			continue
+		}
+		lines = append(lines, m.place(loc.URI, loc.Range.Start))
+	}
 	heading := fmt.Sprintf("lsp %s for %s:%d:%d", req.Action, f.rel, req.Line, req.Column)
-	if len(locs) == 0 {
+	if len(lines) == 0 {
 		return heading + ": no locations found", nil
 	}
-	lines := make([]string, len(locs))
-	for i, loc := range locs {
-		lines[i] = m.place(loc.URI, loc.Range.Start)
-	}
-	return listed(fmt.Sprintf("%s (%d results):", heading, len(locs)), lines, maxLocationsShown), nil
+	return listed(fmt.Sprintf("%s (%d results):", heading, len(lines)), lines, maxLocationsShown), nil
 }
 
 // hover shows the type and documentation of a symbol, which quote the file that
 // declares it: the read rules must allow that file too.
 func (m *Manager) hover(ctx context.Context, req QueryRequest, f openFile) (string, error) {
 	declared, err := f.client.locations(ctx, "textDocument/definition", f.at())
-	if err != nil && ctx.Err() != nil {
-		return "", err
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", err
+		}
+		return "", errors.New("cannot check whether the symbol is declared in a hidden file: definition lookup failed")
 	}
 	for _, loc := range declared {
 		if m.hiddenURI(req.Authorizer, loc.URI) {

@@ -58,7 +58,9 @@ func TestQueryActions(t *testing.T) {
 			map[string]string{definition: `[{"uri":"ROOT/secret/k.go","range":` + rangeAt("0", "0") + `}]`, hover: `{"contents":"hunter2"}`},
 			"lsp_query failed: the symbol is declared in a file the permission rules hide"},
 		{"hover when the server finds no definition", `"action":"hover","line":1,"column":1`,
-			map[string]string{hover: `{"contents":"func F()"}`}, "func F()"},
+			map[string]string{definition: `[]`, hover: `{"contents":"func F()"}`}, "func F()"},
+		{"hover fails closed when definition errors", `"action":"hover","line":1,"column":1`,
+			map[string]string{hover: `{"contents":"hunter2"}`}, "lsp_query failed: cannot check whether the symbol is declared in a hidden file: definition lookup failed"},
 
 		{"calls both ways", `"action":"call_hierarchy","line":1,"column":1`,
 			map[string]string{
