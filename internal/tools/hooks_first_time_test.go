@@ -45,6 +45,8 @@ func TestADecisionBesideOtherTextIsNotLost(t *testing.T) {
 		{"checking\n" + `{"decision":"approve"}` + "\n" + block, "cannot be told from the text around it", false, "hook guard (Stop) answer ignored: its JSON answer cannot be told"},
 		{"checking\n" + block + "\ndone", "cannot be told from the text around it", false, "answer ignored"},
 		{"checking " + block, "cannot be told from the text around it", false, "answer ignored"},
+		{"checking\n{'decision': 'block'}", "cannot be told from the text around it", false, "answer ignored"}, // print() of Python
+		{"checking\n" + `{"Decision":"block","reason":"no rm here"}`, "no rm here", true, ""},
 		{"all is well\n", "", false, ""},
 		{"[1, 2]", "", false, ""},
 	} {
