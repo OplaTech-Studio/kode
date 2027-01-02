@@ -326,3 +326,73 @@ func TestFoldedEditsAndCommandsRequireReadingTheWhole(t *testing.T) {
 		})
 	}
 }
+
+func TestCommandBlocksPreserveExactTextAndQuestionKinds(t *testing.T) {
+	t.Parallel()
+	raw := "echo \"hello     world\"\r\n    indented  --flag=\"a   b\"\n\t\x1b[31m\u202ehi\n"
+	blocks := commandBlocks(raw)
+	if len(blocks) != 1 || blocks[0].Kind != pageCode {
+		t.Fatalf("blocks = %+v", blocks)
+	}
+	var lines []string
+	for _, line := range blocks[0].Lines {
+		var b strings.Builder
+		for _, sp := range line {
+			b.WriteString(sp.Text)
+		}
+		lines = append(lines, b.String())
+	}
+	got := strings.Join(lines, "\n")
+	want := "echo \"hello     world\"\\x0d\n    indented  --flag=\"a   b\"\n\t\\x1b[31m\\u202ehi\n"
+	if got != want {
+		t.Errorf("commandBlocks:\ngot  %q\nwant %q", got, want)
+	}
+
+	cases := []struct {
+		name string
+		open func(r *fullscreenRig) (any, error)
+		kind string
+	}{
+		{"shell", func(r *fullscreenRig) (any, error) { return r.p.ApproveShell(r.ctx, ShellPrompt{Command: "make"}) }, PageKindCommand},
+		{"type into", func(r *fullscreenRig) (any, error) {
+			return r.p.ApproveShell(r.ctx, ShellPrompt{Command: "yes\n", Into: "npm init"})
+		}, ""},
+		{"confirm command", func(r *fullscreenRig) (any, error) {
+			return r.p.ConfirmCommand(r.ctx, "Run", "Run it?", "rm x")
+		}, PageKindCommand},
+		{"edit", func(r *fullscreenRig) (any, error) {
+			return r.p.ApproveEdit(r.ctx, EditPrompt{Operation: "edit_file", Path: "a.go", OldContent: "a\n", NewContent: "b\n"})
+		}, PageKindEdit},
+		{"delete", func(r *fullscreenRig) (any, error) {
+			return r.p.ApproveEdit(r.ctx, EditPrompt{Operation: "delete_file", Path: "a.go", OldContent: "a\n"})
+		}, PageKindDelete},
+		{"move", func(r *fullscreenRig) (any, error) {
+			return r.p.ApproveEdit(r.ctx, EditPrompt{Operation: "move_file", Path: "a.go", NewPath: "b/a.go"})
+		}, PageKindMove},
+		{"read outside", func(r *fullscreenRig) (any, error) {
+			return r.p.ApproveExternalRead(r.ctx, ExternalReadPrompt{TargetPath: "/etc/hosts", Directory: "/etc"})
+		}, ""},
+		{"app steps", func(r *fullscreenRig) (any, error) {
+			return r.p.ApproveAppSteps(r.ctx, AppStepsPrompt{App: "Notes", Window: "Doc", Steps: []string{"Click Save"}})
+		}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, w := newFullscreenRig(t, 100, 24), &waits{answers: make(chan OutsideAnswer, 1)}
+			r.ed.onWait = w.onWait
+			done := make(chan struct{})
+			go func() { defer close(done); _, _ = tc.open(r) }()
+			w.told(t)
+			if w.page.Kind != tc.kind {
+				t.Errorf("Kind = %q, want %q", w.page.Kind, tc.kind)
+			}
+			w.answers <- OutsideAnswer{Option: len(w.page.Options) - 1}
+			waitDone(t, done)
+		})
+	}
+	plan := planQuestion(newFakeArtifact("plan", samplePlan), []PlanModeChoice{{Mode: "default", Label: "Yes"}})
+	if plan.Kind != PageKindPlan {
+		t.Errorf("plan Kind = %q, want %q", plan.Kind, PageKindPlan)
+	}
+}

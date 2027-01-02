@@ -35,8 +35,8 @@ export function byThisPage(id) {
 
 // isPermanentDelete is true only when kode itself says a file is being permanently deleted.
 function isPermanentDelete(q) {
-  if (q.fact) return true
-  return /^Delete file\b/i.test(q.title || '') || /^Delete /i.test(q.asks || '')
+  if (q.kind === 'delete' || q.fact) return true
+  return !q.kind && /(?:^| · )Delete file\b/i.test(q.title || '')
 }
 
 function diffStats(blocks) {
@@ -62,25 +62,20 @@ function commandLines(blocks) {
   return out
 }
 
-function isDiffQuestion(q) {
+function isDiffBody(q) {
   return (q.body || []).length > 0 && (q.body || []).every(b => b.k === 'diff')
 }
 
-function isCommandQuestion(q) {
+function isCodeBody(q) {
   return (q.body || []).length > 0 && (q.body || []).every(b => b.k === 'code')
 }
 
-function tokenizeLine(line) {
-  const toks = line.match(/\S+/g)
-  return toks && toks.length ? toks : [line]
+function isCommandQuestion(q) {
+  return q.kind === 'command'
 }
 
-function renderCommandRows(lines) {
-  return lines.map(line => {
-    const toks = tokenizeLine(line)
-    return el('div', { class: 'cmd-row' },
-      toks.map((tok, i) => el('span', { class: i === 0 ? 'cmd-tok cmd-tok-bin' : 'cmd-tok', text: tok })))
-  })
+function isEditQuestion(q) {
+  return q.kind === 'edit' || (!q.kind && isDiffBody(q))
 }
 
 function renderNotes(notes) {
@@ -98,17 +93,17 @@ function renderNotes(notes) {
 
 function railSummary(q) {
   if (q.parts?.length) return `${q.parts.length} ${q.parts.length === 1 ? 'question' : 'questions'}`
-  if (isDiffQuestion(q)) {
+  if (isDiffBody(q)) {
     const st = diffStats(q.body)
     const first = q.body[0]?.says || q.from || 'file'
     const files = q.files || st.files
     const lines = q.lines || st.lines
     return files > 1 ? `${first} + ${files - 1} more ${files - 1 === 1 ? 'file' : 'files'} · ${lines} lines` : `${first} · ${lines} ${lines === 1 ? 'line' : 'lines'}`
   }
-  if (isCommandQuestion(q)) {
+  if (isCodeBody(q)) {
     const lines = commandLines(q.body)
     const total = q.lines || lines.length
-    if (total > 1) return `${total}-line command · ${lines[0] || ''}`
+    if (total > 1) return isCommandQuestion(q) ? `${total}-line command · ${lines[0] || ''}` : `${total} lines · ${lines[0] || ''}`
     return lines[0] || q.asks || ''
   }
   return q.from || ''
@@ -118,9 +113,10 @@ function primaryYesLabel(q, opt) {
   const clean = opt.label.replaceAll('`', '')
   if (clean !== 'Yes') return clean
   if (isPermanentDelete(q)) return 'Delete file'
-  if (isDiffQuestion(q)) return 'Allow edit'
-  if (isCommandQuestion(q) || /^Run\b/i.test(q.asks || '')) return 'Run command'
-  if ((q.body || []).some(b => b.k !== 'code' && b.k !== 'diff')) return 'Approve plan'
+  if (isEditQuestion(q)) return 'Allow edit'
+  if (q.kind === 'move') return 'Move file'
+  if (isCommandQuestion(q)) return 'Run command'
+  if (q.kind === 'plan') return 'Approve plan'
   return 'Allow'
 }
 
@@ -134,8 +130,8 @@ function settlePhrase(q, answer) {
   if (answer.answers) return 'Answered.'
   const no = q.options?.at(-1)
   if (no && answer.option === no.n) return 'Declined.'
-  if (isDiffQuestion(q)) return 'Edit allowed.'
-  if (isCommandQuestion(q) || /^Run\b/i.test(q.asks || '')) return 'Command allowed.'
+  if (isEditQuestion(q)) return 'Edit allowed.'
+  if (isCommandQuestion(q)) return 'Command allowed.'
   return 'Allowed.'
 }
 
@@ -277,7 +273,7 @@ export function question(session, q, gone, opts = {}) {
   }
 
   // Title row with diff stats if diff question
-  const stats = isDiffQuestion(q) ? diffStats(q.body) : null
+  const stats = isDiffBody(q) ? diffStats(q.body) : null
   const titleRow = el('div', { class: 'decision-title-row' }, titleEl)
   if (stats && (stats.adds || stats.dels)) {
     titleRow.append(el('span', { class: 'diff-stat num', 'aria-label': `${stats.adds} lines added, ${stats.dels} lines removed` },
@@ -364,7 +360,7 @@ export function question(session, q, gone, opts = {}) {
     folded = false
     if (!q.body?.length) return
 
-    if (isDiffQuestion(q)) {
+    if (isDiffBody(q)) {
       const filesCount = q.files || q.body.length
       const totalLines = q.lines || stats.lines
       const shouldFold = !expanded && (filesCount > 1 || totalLines > 16)
@@ -410,18 +406,18 @@ export function question(session, q, gone, opts = {}) {
       } else if (expanded) {
         evidenceWrap.append(el('p', { class: 'hidden-count num', text: filesCount > 1 ? `All ${filesCount} files shown (${totalLines} lines)` : `All ${totalLines} lines shown` }))
       }
-    } else if (isCommandQuestion(q)) {
+    } else if (isCodeBody(q)) {
       const lines = commandLines(q.body)
       const total = q.lines || lines.length
       const shouldFold = !expanded && total > 6
       folded = shouldFold
       const visible = shouldFold ? lines.slice(0, 4) : lines
-      const slab = el('div', { class: 'cmd-slab', role: 'region', 'aria-label': 'Command to run', tabindex: '0' }, ...renderCommandRows(visible))
+      const slab = el('pre', { class: 'cmd-slab', role: 'region', 'aria-label': isCommandQuestion(q) ? 'Command to run' : 'Details', tabindex: '0', text: visible.join('\n') })
       evidenceWrap.append(slab)
       scrollTarget = slab
       if (shouldFold) {
         const hidden = Math.max(1, total - visible.length)
-        lockHint.textContent = `Open all ${total} lines before running this command.`
+        lockHint.textContent = isCommandQuestion(q) ? `Open all ${total} lines before running this command.` : `Open all ${total} lines before allowing.`
         evidenceWrap.append(el('button', {
           type: 'button',
           class: 'reveal-btn',
@@ -517,7 +513,7 @@ export function question(session, q, gone, opts = {}) {
         type: 'button',
         class: cls,
         text,
-        'data-whole': q.whole || isDiffQuestion(q) || isCommandQuestion(q) ? '' : null,
+        'data-whole': q.whole || isDiffBody(q) || isCodeBody(q) ? '' : null,
         disabled: off || !!q.whole,
         onclick: () => send({ option: o.n }),
       })
@@ -542,7 +538,7 @@ export function question(session, q, gone, opts = {}) {
         el('span', { class: 'decision-origin-text', text: opts.title || session }),
         icon('chevron', 'ic-xs')),
       titleRow,
-      q.from && !isDiffQuestion(q) && el('p', { class: 'foot from', text: q.from }),
+      q.from && !isDiffBody(q) && el('p', { class: 'foot from', text: q.from }),
       evidenceWrap,
       left,
       partsView,
@@ -553,7 +549,7 @@ export function question(session, q, gone, opts = {}) {
   } else {
     root = el('section', { class: 'chat-ask-body ask early', role: 'group', 'aria-labelledby': headingId },
       makeAxo(off ? 'sleep' : isDelete ? 'alert' : 'idle', 'axo-perch'),
-      q.from && !isDiffQuestion(q) && el('p', { class: 'foot from', text: q.from }),
+      q.from && !isDiffBody(q) && el('p', { class: 'foot from', text: q.from }),
       titleRow,
       evidenceWrap,
       left,

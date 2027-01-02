@@ -216,6 +216,7 @@ func (p *Prompter) ConfirmRisk(ctx context.Context, title, question string, note
 // the screen.
 func (p *Prompter) ConfirmCommand(ctx context.Context, title, question, command string, notes ...string) (bool, error) {
 	return p.trust(ctx, &approvalDialog{
+		kind:     PageKindCommand,
 		title:    title,
 		about:    "Bash(" + command + ")",
 		body:     indented(func(w int) []string { return commandRows(command, w, p.styles) }),

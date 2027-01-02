@@ -23,6 +23,7 @@ import (
 // approval with all that it is about, or the questions of the agent.
 type PageQuestion struct {
 	ID    string      `json:"id"`
+	Kind  string      `json:"kind,omitempty"`  // what kind of approval this is, e.g. command, edit, delete, move, plan
 	Title string      `json:"title"`           // what the question is about, for a list
 	From  string      `json:"from,omitempty"`  // what stands above the question, such as the path of a file
 	Asks  string      `json:"asks,omitempty"`  // the question itself
@@ -42,6 +43,15 @@ type PageQuestion struct {
 	// what was shown.
 	Digest string `json:"digest"`
 }
+
+// The kinds of a PageQuestion, so another screen does not guess from the body or wording.
+const (
+	PageKindCommand = "command"
+	PageKindEdit    = "edit"
+	PageKindDelete  = "delete"
+	PageKindMove    = "move"
+	PageKindPlan    = "plan"
+)
 
 // PageOption is an answer to an approval.
 type PageOption struct {
@@ -162,7 +172,7 @@ func spanRunes(spans []PageSpan) (n int) {
 
 // forPage is d as another screen shows it.
 func (d *approvalDialog) forPage() PageQuestion {
-	q := PageQuestion{Title: SingleLineTermSafe(d.title), From: d.from, Asks: d.asks, Whole: d.whole}
+	q := PageQuestion{Kind: d.kind, Title: SingleLineTermSafe(d.title), From: d.from, Asks: d.asks, Whole: d.whole}
 	if d.asks == "" {
 		q.From, q.Asks = q.Title, SingleLineTermSafe(shortQuestion(d.question))
 	}
@@ -210,7 +220,7 @@ func sentence(text string) string {
 // commandBlocks are a command as it is, with its line breaks.
 func commandBlocks(command string) []PageBlock {
 	b := PageBlock{Kind: pageCode}
-	for line := range strings.SplitSeq(strings.ReplaceAll(command, "\r\n", "\n"), "\n") {
+	for line := range strings.SplitSeq(command, "\n") {
 		b.Lines = append(b.Lines, []PageSpan{{Text: TermSafe(line)}})
 	}
 	return []PageBlock{b}
@@ -295,7 +305,7 @@ func (e *Editor) askOutside(ctx context.Context, w Wait, ask func(ctx context.Co
 
 // planQuestion is a plan that waits for the word of the user, as it is now.
 func planQuestion(src ArtifactSource, modes []PlanModeChoice) PageQuestion {
-	q := PageQuestion{Title: "Review the plan", Asks: "Go on with this plan?"}
+	q := PageQuestion{Kind: PageKindPlan, Title: "Review the plan", Asks: "Go on with this plan?"}
 	no := PageOption{Number: len(modes), Label: "No, and tell kode what to do differently", Note: true}
 	info, err := src.Info()
 	var text string

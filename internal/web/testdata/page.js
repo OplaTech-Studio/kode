@@ -624,6 +624,51 @@ async function copied() {
   check('an answer from before can be copied, too', bare.length === 0, `${bare.length} cannot`)
 }
 
+// exactCommand verifies commands keep spaces, tabs, line ends and escapes intact, and non-command
+// dialogs are not mislabeled as shell commands.
+async function exactCommand() {
+  const { question } = await import('/ask.js')
+  const host = document.createElement('div')
+  document.body.append(host)
+  const rawLines = ['echo "hello     world"\\x0d', '    indented_call  --flag="a   b"', '\t\\x1b[31m\\u202ehi']
+  const cmdQ = {
+    id: 'q-cmd', kind: 'command', digest: 'd-cmd', asks: 'Run this command?',
+    body: [{ k: 'code', lines: rawLines.map(t => [{ t }]) }],
+    options: [{ n: 0, label: 'Yes', yes: true }, { n: 1, label: 'No', note: true }],
+  }
+  const cmdView = question('a', cmdQ, () => {}, { home: false })
+  host.append(cmdView)
+  const slab = cmdView.querySelector('.cmd-slab')
+  const cmdYes = [...cmdView.querySelectorAll('button')].find(b => b.textContent === 'Run command')
+  check('a command renders verbatim with spaces, tabs and escapes and no token styling',
+    slab?.tagName === 'PRE' && slab.textContent === rawLines.join('\n') && !slab.querySelector('.cmd-tok-bin') && getComputedStyle(slab).whiteSpace === 'pre-wrap' && !!cmdYes,
+    JSON.stringify({ tag: slab?.tagName, text: slab?.textContent, bin: !!slab?.querySelector('.cmd-tok-bin'), ws: slab && getComputedStyle(slab).whiteSpace, yes: cmdYes?.textContent }))
+  cmdView.remove()
+
+  const moveQ = {
+    id: 'q-move', kind: 'move', digest: 'd-move', title: 'Move file · a.go', asks: 'Move a.go?',
+    body: [{ k: 'code', lines: [[{ t: 'a.go' }], [{ t: 'to b/a.go' }]] }],
+    options: [{ n: 0, label: 'Yes', yes: true }, { n: 1, label: 'No', note: true }],
+  }
+  const moveView = question('a', moveQ, () => {}, { home: false })
+  host.append(moveView)
+  const moveYes = [...moveView.querySelectorAll('button')].find(b => b.classList.contains('btn-primary'))
+  check('a move dialog uses its own label, not Run command', moveYes?.textContent === 'Move file', moveYes?.textContent)
+  moveView.remove()
+
+  const legacyCodeQ = {
+    id: 'q-legacy', digest: 'd-leg', title: 'In Notes · Doc', asks: 'Do these steps in Notes?',
+    body: [{ k: 'code', lines: [[{ t: '1. Click Save' }]] }],
+    options: [{ n: 0, label: 'Yes', yes: true }, { n: 1, label: 'No', note: true }],
+  }
+  const legView = question('a', legacyCodeQ, () => {}, { home: false })
+  host.append(legView)
+  const legYes = [...legView.querySelectorAll('button')].find(b => b.classList.contains('btn-primary'))
+  check('a code-bodied dialog without kind uses Allow, not Run command', legYes?.textContent === 'Allow', legYes?.textContent)
+  legView.remove()
+  host.remove()
+}
+
 // focusStage verifies answering directly from Home Focus Stage, 700ms settle lock, and Whole fold/reveal lock.
 async function focusStage() {
   const { question } = await import('/ask.js')
@@ -794,6 +839,7 @@ try {
   await selecting()
   await long()
   await copied()
+  await exactCommand()
   await focusStage()
   await themeAndChoosers()
   await badHash()

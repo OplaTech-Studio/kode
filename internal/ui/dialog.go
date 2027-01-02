@@ -26,6 +26,7 @@ type dialogOption struct {
 // arrows, a number or Esc. It is drawn in the live region (the bottom
 // of the screen in both renderers) and erased once answered.
 type approvalDialog struct {
+	kind  string // PageQuestion.Kind for another screen; empty for general approvals
 	title string
 	about string // what a list of sessions says instead of the title, if anything
 	// asks and from are the question for another screen, where the title does not show, and

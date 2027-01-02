@@ -954,6 +954,7 @@ svg.ic-xs { width: 14px; height: 14px; }
 }
 
 .cmd-slab {
+  margin: 0;
   background: var(--well);
   border-radius: var(--r-well);
   padding: 14px 16px;
@@ -961,17 +962,14 @@ svg.ic-xs { width: 14px; height: 14px; }
   font-size: 0.90625rem;
   line-height: 1.58;
   color: var(--ink);
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
   overflow-x: auto;
   max-height: 44dvh;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-.cmd-row { display: flex; flex-wrap: wrap; gap: 1px 0.55ch; }
-.cmd-tok { white-space: pre-wrap; overflow-wrap: anywhere; }
-.cmd-tok-bin { font-weight: 600; }
 
 .plan-slab {
   background: var(--well-soft);
