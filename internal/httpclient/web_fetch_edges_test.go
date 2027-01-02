@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
@@ -99,5 +100,59 @@ func TestWebClientFetchRefusesOversizedEventStream(t *testing.T) {
 	})
 	if !errors.Is(err, httpclient.ErrBodyTooLarge) {
 		t.Fatalf("event stream error = %v, want ErrBodyTooLarge", err)
+	}
+}
+
+// An address is pasted as the browser shows it, and a model writes it the same way: with letters
+// and spaces that no request line may hold. Servers answered 400 or hung up.
+func TestWebClientFetchEncodesAnAddressAsABrowserDoes(t *testing.T) {
+	t.Parallel()
+	var got atomic.Value
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/old" {
+			w.Header()["Location"] = []string{"https://ti\u1ebfngvi\u1ec7t.vn/b\u00e0i?q=h\u1ecdc m\u00e1y"}
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		got.Store(r.Host + " " + r.RequestURI)
+	}))
+	t.Cleanup(srv.Close)
+	client := httpclient.NewWebClient(httpclient.WebOptions{
+		TLSConfig: tlsConfigForServer(srv),
+		LookupAddr: func(_ context.Context, host string) ([]netip.Addr, error) {
+			if strings.ContainsFunc(host, func(r rune) bool { return r >= 0x80 }) {
+				return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true} // as the resolver of Go
+			}
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		},
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, network, srv.Listener.Addr().String())
+		},
+	})
+	const want = "xn--tingvit-5t4cyc.vn /b%C3%A0i?q=h%E1%BB%8Dc%20m%C3%A1y"
+	for _, address := range []string{
+		"https://ti\u1ebfngvi\u1ec7t.vn/b\u00e0i?q=h\u1ecdc m\u00e1y",
+		"https://Tie\u0302\u0301ngVi\u1ec7t.vn/b\u00e0i?q=h\u1ecdc m\u00e1y", // as macOS has it
+		"https://public.example/old",
+	} {
+		_, err := client.Fetch(t.Context(), httpclient.WebRequest{URL: address})
+		if err != nil || got.Load() != want {
+			t.Errorf("%s: the server was asked for %v (%v), want %s", address, got.Load(), err, want)
+		}
+	}
+	// What is encoded already stays as it is.
+	if u, err := httpclient.ParseWebURL("https://public.example/?a=%20&b=c+d#x y"); err != nil || u.RawQuery != "a=%20&b=c+d" {
+		t.Errorf("parsed as %v, %v", u, err)
+	}
+	// Wide delimiters would become real ones, and the rest of the address another host.
+	for _, wide := range []string{"\uff0f", "\uff1f", "\uff03", "\uff20", "\uff3c", "\u2100"} {
+		if u, err := httpclient.ParseWebURL("https://evil.example" + wide + ".public.example/"); err == nil {
+			t.Errorf("%q in a host is parsed as %s", wide, u)
+		}
+	}
+	// These are read as 127.0.0.1, which is refused as that.
+	if _, err := client.Fetch(t.Context(), httpclient.WebRequest{URL: "https://\uff11\uff12\uff17.0.0.1/"}); !errors.Is(err, httpclient.ErrDisallowedAddress) {
+		t.Errorf("wide digits of this machine: %v, want ErrDisallowedAddress", err)
 	}
 }

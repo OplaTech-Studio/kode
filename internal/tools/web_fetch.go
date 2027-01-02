@@ -111,13 +111,11 @@ func deniedAddress(ac AgentContext, toolName, rawURL string) *CallOutput {
 	if ac.Authorizer == nil {
 		return &CallOutput{Content: toolName + ": permission authorizer is not configured", Summary: "no authorizer", IsError: true}
 	}
-	u, err := url.Parse(rawURL)
+	u, err := httpclient.ParseWebURL(rawURL)
 	switch {
-	case err != nil:
-		return nil
-	case u.User != nil:
+	case errors.Is(err, httpclient.ErrCredentialsInURL):
 		return &CallOutput{Content: toolName + ": credentials in URL are not allowed", Summary: "credentials refused", IsError: true}
-	case u.Hostname() == "":
+	case err != nil:
 		return nil
 	}
 	domain, err := config.NormalizeDomain(u.Hostname())

@@ -1,6 +1,7 @@
 package httpclient
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -16,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 const (
@@ -271,7 +274,7 @@ func (c *WebClient) Fetch(ctx context.Context, req WebRequest) (WebResponse, err
 		return WebResponse{}, err
 	}
 
-	u, err := parseStrictWebURL(req.URL)
+	u, err := ParseWebURL(req.URL)
 	if err != nil {
 		return WebResponse{}, err
 	}
@@ -411,6 +414,9 @@ func (c *WebClient) checkRedirect(nextReq *http.Request, via []*http.Request) er
 	}
 	if nextReq.URL == nil {
 		return errors.New("redirect target is missing URL")
+	}
+	if err := encodeURL(nextReq.URL); err != nil {
+		return errors.New("redirect target has an invalid host")
 	}
 
 	// Never forward cookies or credentials on redirect hops.
@@ -682,7 +688,9 @@ func isSyntacticLoopbackHost(rawHost string) bool {
 	return err == nil && !ip.Is4In6() && ip.Zone() == "" && ip.IsLoopback()
 }
 
-func parseStrictWebURL(raw string) (*url.URL, error) {
+// ParseWebURL reads the address of a web page as a person writes it, or a page that is not careful: a
+// letter or a space that may not go over the wire as it is comes back encoded, as a browser has it.
+func ParseWebURL(raw string) (*url.URL, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return nil, errors.New("URL is required")
@@ -703,7 +711,53 @@ func parseStrictWebURL(raw string) (*url.URL, error) {
 	if u.Scheme == "" || u.Host == "" || u.Hostname() == "" {
 		return nil, fmt.Errorf("URL %q must be an absolute URL with a host", RedactURL(trimmed))
 	}
+	if err := encodeURL(u); err != nil {
+		return nil, fmt.Errorf("invalid host in URL %q", RedactURL(trimmed))
+	}
 	return u, nil
+}
+
+// encodeURL encodes what net/url leaves as it is and no request may hold. Any check of the host comes
+// after it: some letters only look different from the digits of an address, and are read as these.
+func encodeURL(u *url.URL) (err error) {
+	u.RawQuery = encodeQuery(u.RawQuery)
+	u.Host, err = asciiHost(u.Host)
+	return err
+}
+
+// encodeQuery encodes the letters and spaces of a query, as a browser does: with a space in its
+// first line, servers answer a request with 400 or hang up.
+func encodeQuery(query string) string {
+	var b strings.Builder
+	for i := range len(query) {
+		if c := query[i]; c <= ' ' || c >= 0x7f || strings.IndexByte(`"<>`, c) >= 0 {
+			fmt.Fprintf(&b, "%%%02X", c)
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// asciiHost returns a host in the letters that DNS knows, as xn--hu-gia for one written with
+// accents. net/http can do that, and shows it only in the Host line of a request.
+func asciiHost(host string) (string, error) {
+	host = norm.NFKC.String(host)
+	if strings.ContainsAny(host, `/\?#@`) { // from wide ones: whoever reads the address anew finds another host
+		return "", errors.New("host holds a delimiter")
+	}
+	if strings.IndexFunc(host, func(r rune) bool { return r >= 0x80 }) < 0 {
+		return host, nil
+	}
+	var sent bytes.Buffer
+	if err := (&http.Request{Host: strings.ToLower(host), URL: &url.URL{Path: "/"}}).Write(&sent); err != nil {
+		return "", err
+	}
+	req, err := http.ReadRequest(bufio.NewReader(&sent))
+	if err != nil {
+		return "", err
+	}
+	return req.Host, nil
 }
 
 func hasRawAuthorityAt(raw string) bool {
@@ -768,7 +822,7 @@ func ParseWebTargetURL(rawURL string, allowLoopback, allowPrivate bool) (*url.UR
 }
 
 func (c *WebClient) parseTarget(rawURL string) (u *url.URL, requireLoopback bool, err error) {
-	if u, err = parseStrictWebURL(rawURL); err != nil {
+	if u, err = ParseWebURL(rawURL); err != nil {
 		return nil, false, err
 	}
 	if requireLoopback, err = c.validateHopURL(u, nil, isSyntacticLoopbackHost(u.Hostname())); err != nil {
