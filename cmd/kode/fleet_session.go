@@ -995,7 +995,9 @@ func (b *bgSession) tellEnd() {
 	case errors.Is(err, llm.ErrSpendCap), errors.Is(err, errTimeLimit):
 		r.State, r.Waiting, r.Summary = fleet.NeedsInput, fleet.WaitLimit, limitReached(err)
 	case errors.Is(err, context.Canceled), errors.Is(err, ui.ErrInputInterrupted), out.StoppedByUser:
-		r.State, r.Summary = fleet.Idle, "interrupted by you"
+		if r.State, r.Summary = fleet.Idle, "interrupted by you"; out.Notice == agent.DeclinedNote {
+			r.Summary = "stopped, as you said no"
+		}
 	case err != nil:
 		r.State, r.Summary = fleet.Failed, b.line(err.Error())
 		if b.repl.app.goesOn.Load() != nil {

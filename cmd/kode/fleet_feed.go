@@ -80,7 +80,7 @@ func cleanedOnce(clean *eventScrubber, known map[string]string, text string) str
 // compacted: for the model it begins there.
 var (
 	stoppedHere  = fleet.Entry{Kind: fleet.EntryNote, Text: "Stopped here."}
-	declinedHere = fleet.Entry{Kind: fleet.EntryNote, Text: "Stopped, as you said no. The steps before it were done."}
+	declinedHere = fleet.Entry{Kind: fleet.EntryNote, Text: "Stopped, as you said no."}
 	summarized   = fleet.Entry{Kind: fleet.EntryNote, Text: "What came before was summarized for the model."}
 )
 
