@@ -143,11 +143,11 @@ func TestTheHeadingsOfAPageStandOut(t *testing.T) {
 		r := NewRenderer(out, st)
 		r.SetInteractive(func() int { return 80 })
 		a := NewActivity(r, false, nil)
-		prompt := strings.Count(a.besideRows("/x", page, false), sgrBold)
+		prompt := strings.Count(a.besideRows("/x", page, nil, false), sgrBold)
 		for how, rows := range map[string]struct {
 			text string
 			bold int
-		}{"alone": {r.commandResult(page, true), 2}, "beside the work": {a.besideRows("/recap all", page, false), 2 + prompt}, "of another command": {r.commandResult(page, false), 0}} {
+		}{"alone": {r.commandResult(page, true), 2}, "beside the work": {a.besideRows("/recap all", page, func(int) string { return page }, false), 2 + prompt}, "of another command": {r.commandResult(page, false), 0}} {
 			for _, heading := range []string{"needs you", "done"} {
 				if strings.Contains(rows.text, st.Bold(heading)+"\n") != (rows.bold > 0) {
 					t.Errorf("%s, %s: %q in\n%q", name, how, heading, rows.text)
@@ -172,15 +172,27 @@ func TestCommandPageIsLaidOutAgainForAnotherWidth(t *testing.T) {
 	lay := func(width int) string {
 		return "commands:\n" + FormatHelp([]SlashItem{{Name: "doctor", Description: "check the setup: provider, sandbox, tools"}}, HelpKeys, width)
 	}
-	show := func(cols, then int) string {
-		g := newRelayRig(t, cols, 30)
-		g.r.CommandPage(lay)
-		g.tty.resize(then, 30)
-		return strings.Join(g.rows(), "\n")
-	}
-	for _, cols := range []int{100, 30} {
-		if got, want := show(cols, 50), show(50, 50); got != want {
-			t.Errorf("from %d to 50 columns:\n%s\nwant\n%s", cols, got, want)
+	const cost = "session usage:\n  requests         2\n  input tokens     10,294 (cached 3,600 · 35%)"
+	for name, prints := range map[string]func(g *relayRig, a *Activity, resize func()){
+		"between two turns": func(g *relayRig, _ *Activity, resize func()) { g.r.CommandPage(lay); resize() },
+		"beside a turn":     func(_ *relayRig, a *Activity, resize func()) { a.AnswerNow("/help", "", lay); resize() },
+		"rows beside it":    func(_ *relayRig, a *Activity, resize func()) { a.Answer("/cost", cost, nil, false); resize() },
+		"behind a reply": func(_ *relayRig, a *Activity, resize func()) {
+			a.Streaming()
+			a.AnswerNow("/cost", cost, nil)
+			resize()
+			a.Finish()
+		},
+	} {
+		show := func(cols, then int) string {
+			g := newRelayRig(t, cols, 30)
+			prints(&g, NewActivity(g.r, false, nil), func() { g.tty.resize(then, 30) })
+			return strings.Join(g.rows(), "\n")
+		}
+		for _, cols := range []int{100, 30} {
+			if got, want := show(cols, 50), show(50, 50); got != want {
+				t.Errorf("%s, from %d to 50 columns:\n%s\nwant\n%s", name, cols, got, want)
+			}
 		}
 	}
 }

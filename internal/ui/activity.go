@@ -113,8 +113,8 @@ type Activity struct {
 	// aboveInput prints a line above the input box, if kode waits there for
 	// the user; set by setInput.
 	aboveInput func(text string) bool
-	input      *Editor  // the box below, nil without one
-	beside     []string // to be printed after the reply, see Beside
+	input      *Editor         // the box below, nil without one
+	beside     []func() string // to be printed after the reply, see Beside
 }
 
 // activityPhase is what the turn is doing, for the status zone.

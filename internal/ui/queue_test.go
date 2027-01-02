@@ -388,11 +388,11 @@ func TestAnAnswerDuringAReplyIsSeenAtOnce(t *testing.T) {
 	if _, err := io.WriteString(r.scr, "the reply\n"); err != nil {
 		t.Fatal(err)
 	}
-	act.AnswerNow("/rename *new*", "session named *new*\x1b[2J")
+	act.AnswerNow("/rename *new*", "session named *new*\x1b[2J", nil)
 	r.waitScreen(t, "the panel", shows("/rename *new*\n\n  session named *new*\\x1b[2J\n"))
 	r.typeKeys(t, "x")
 	r.waitScreen(t, "the box", shows("> x"))
-	act.AnswerNow("/cost", "two cents")
+	act.AnswerNow("/cost", "two cents", nil)
 	r.waitScreen(t, "the next one", shows("  two cents"))
 	act.Finish()
 	r.waitScreen(t, "both in the conversation, and the box", func(rows []string) bool {

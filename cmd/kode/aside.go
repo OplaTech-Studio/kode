@@ -109,9 +109,9 @@ func (r *repl) besideTurn(ctx context.Context, line string, afar bool) (run func
 		}
 		switch {
 		case afar:
-			r.activity.Answer(line, res.Output, res.Markdown)
+			r.activity.Answer(line, res.Output, res.Lay, res.Markdown)
 		case res.Output != "" && res.Output != "cancelled": // or the user has just closed what it showed
-			r.activity.AnswerNow(line, res.Output)
+			r.activity.AnswerNow(line, res.Output, res.Lay)
 		}
 	}
 	switch {

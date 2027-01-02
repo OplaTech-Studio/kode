@@ -3,29 +3,29 @@ package ui
 import (
 	"io"
 	"strings"
-
-	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // Beside prints text as Info does, once the reply that is being printed is whole.
-func (a *Activity) Beside(text string) { a.printWhole(a.r.notice(text, a.r.styles.Dim)) }
+func (a *Activity) Beside(text string) {
+	a.printWhole(func() string { return a.r.notice(text, a.r.styles.Dim) })
+}
 
 // Answer prints a line that the user sent beside the work and what came of it, as the
 // conversation has them and with room around, so that it can be read between the
-// rows of the work.
-func (a *Activity) Answer(line, answer string, markdown bool) {
-	a.printWhole(a.besideRows(line, answer, markdown))
+// rows of the work. lay, where there is one, lays the answer out for a width, as CommandPage has it.
+func (a *Activity) Answer(line, answer string, lay func(width int) string, markdown bool) {
+	a.printWhole(func() string { return a.besideRows(line, answer, lay, markdown) })
 }
 
 // AnswerNow is Answer for the user at the terminal: while a reply is printed, which may take
 // minutes, the panel over the input box has the answer until the conversation does.
-func (a *Activity) AnswerNow(line, answer string) {
-	if a.printWhole(a.besideRows(line, answer, false)) && a.input != nil {
+func (a *Activity) AnswerNow(line, answer string, lay func(width int) string) {
+	if a.printWhole(func() string { return a.besideRows(line, answer, lay, false) }) && a.input != nil {
 		a.input.showAnswer(line, answer)
 	}
 }
 
-func (a *Activity) besideRows(line, answer string, markdown bool) string {
+func (a *Activity) besideRows(line, answer string, lay func(width int) string, markdown bool) string {
 	var b strings.Builder
 	b.WriteString("\n")
 	a.r.transcriptPrompt(&b, ">", line)
@@ -33,15 +33,20 @@ func (a *Activity) besideRows(line, answer string, markdown bool) string {
 		b.WriteString("\n")
 		a.r.markdown(&b, answer, nil)
 	} else {
-		name, _, _ := textutil.SplitCommand(line)
-		b.WriteString(a.r.commandResult(answer, name == "recap" || name == "help")) // as CommandPage does
+		b.WriteString(a.r.blockText(func(cols, _ int) string { // and again when the window gets another width
+			if lay != nil {
+				return a.r.at(cols).commandResult(lay(CommandResultWidth(cols)), true)
+			}
+			return a.r.at(cols).commandResult(answer, false)
+		}))
 	}
 	b.WriteString("\n")
 	return b.String()
 }
 
-// printWhole prints rows at once, or after the reply that is being printed, for which they wait.
-func (a *Activity) printWhole(rows string) (wait bool) {
+// printWhole prints rows at once, or after the reply that is being printed, for which they wait. They
+// are drawn only then, as the window may have another width.
+func (a *Activity) printWhole(rows func() string) (wait bool) {
 	a.mu.Lock()
 	wait = a.phase == phaseStreaming
 	if wait {
@@ -49,7 +54,7 @@ func (a *Activity) printWhole(rows string) (wait bool) {
 	}
 	a.mu.Unlock()
 	if !wait {
-		a.print(rows)
+		a.print(rows())
 	}
 	return wait
 }
@@ -59,7 +64,7 @@ func (a *Activity) printBesideLocked() {
 	for _, rows := range a.beside {
 		a.clearLocked()
 		markBlock(a.r.statusOut(), false)
-		_, _ = io.WriteString(a.r.out, rows)
+		_, _ = io.WriteString(a.r.out, rows())
 	}
 	if len(a.beside) > 0 && a.input != nil {
 		go a.input.dropAnswer() // it has a lock of its own
