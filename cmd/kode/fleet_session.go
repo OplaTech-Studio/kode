@@ -1089,7 +1089,7 @@ func (b *bgSession) teamsChanged(summary string) {
 	if summary != "" {
 		b.ended.Summary = b.line(summary)
 	}
-	waits := b.open && !b.now.InTurn && !b.asking
+	waits := b.open && !b.rested && !b.now.InTurn && !b.asking
 	b.restedAt = time.Now()
 	b.mu.Unlock()
 	if waits { // or else the end of the turn publishes it
@@ -1436,12 +1436,23 @@ func (b *bgSession) hasRested(ctx context.Context, limit time.Duration) bool {
 	defer b.telling.Unlock()
 	b.mu.Lock()
 	works := b.now.AtWork()
-	rests := b.open && !b.remote.on() && !b.taking && b.answering == 0 && !b.now.InTurn && !b.asking && !b.attached && time.Since(b.restedAt) >= limit
+	rests := b.open && !b.remote.on() && !b.taking && b.answering == 0 && !b.now.InTurn && b.now.State != fleet.Queued && !b.asking && !b.attached && time.Since(b.restedAt) >= limit
 	b.mu.Unlock()
 	if !rests || len(b.repl.app.staysHere(false)) > 0 {
 		return false
 	}
-	if works && b.tellBeside() || !b.told() { // what was at work has ended just now, and teamsChanged is on its way
+	if works {
+		if b.tellBeside() { // what was at work has ended just now, and teamsChanged is on its way
+			return false
+		}
+		b.mu.Lock()
+		stillAtWork := b.now.AtWork()
+		b.mu.Unlock()
+		if stillAtWork {
+			return false
+		}
+	}
+	if !b.told() {
 		return false
 	}
 	ok, err := b.store.Rest(ctx, b.id)

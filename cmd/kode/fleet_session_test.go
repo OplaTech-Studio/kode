@@ -896,6 +896,54 @@ func TestASessionThatHasRestedPublishesNoTurn(t *testing.T) {
 	}
 }
 
+// Idle exit must not end a process while the registry still holds a state that
+// Session.honest treats as cut off (such as WaitBlocked before follow ticks).
+func TestASessionDoesNotRestWhileMarkedAtWork(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		report    fleet.Report
+		wantRests bool
+	}{
+		{"blocked with other work", fleet.Report{State: fleet.NeedsInput, Waiting: fleet.WaitBlocked, Summary: "blocked: Look one"}, false},
+		{"working beside turn", fleet.Report{State: fleet.Working, Summary: "team works"}, false},
+		{"queued before turn", fleet.Report{State: fleet.Queued, Summary: "queued"}, false},
+		{"waiting for user only", fleet.Report{State: fleet.NeedsInput, Waiting: fleet.WaitLimit, Summary: "blocked: Look one"}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			store := fleet.Open(home)
+			t.Cleanup(func() { _ = store.Close() })
+			if err := store.Create(t.Context(), fleet.Session{ID: "aa11", SessionID: "x", State: tc.report.State, Waiting: tc.report.Waiting, Summary: tc.report.Summary, Launch: json.RawMessage(`{}`)}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Up(t.Context(), "aa11", fleet.Process{PID: os.Getpid(), Socket: "/tmp/s", Key: "k"}); err != nil {
+				t.Fatal(err)
+			}
+			writePricedProviderConfig(t, home, "http://127.0.0.1:1")
+			repo := filepath.Join(home, "repo")
+			if err := os.MkdirAll(repo, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			inst, err := newApp(cliOptions{CWD: repo, HomeDir: home})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = inst.Close() })
+			b := &bgSession{
+				store: store, id: "aa11", ctx: t.Context(), errs: io.Discard, open: true,
+				now: tc.report, ended: tc.report, restedAt: time.Now().Add(-time.Hour),
+				repl: &repl{app: inst, active: newActiveSession()},
+			}
+			if got := b.hasRested(t.Context(), time.Minute); got != tc.wantRests {
+				t.Errorf("hasRested = %v, want %v", got, tc.wantRests)
+			}
+		})
+	}
+}
+
 // comingUp adds a session whose process has the lease and is not up. earlier is
 // the process that crashed before it, or 0.
 func (r *fleetRig) comingUp(earlier int) (row fleet.Session, release func()) {
