@@ -21,7 +21,7 @@ export const keep = text => localStorage.setItem('kept', text)
 // forget clears auth proof and session drafts from localStorage when this device signs out.
 export function forget() {
   for (const key of Object.keys(localStorage)) {
-    if (key === 'kept' || key === 'starting' || /^(draft|words|sending):/.test(key)) localStorage.removeItem(key)
+    if (key === 'kept' || key === 'starting' || key === 'recent:models' || /^(draft|words|sending):/.test(key)) localStorage.removeItem(key)
   }
 }
 

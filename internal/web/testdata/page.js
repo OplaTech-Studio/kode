@@ -863,6 +863,22 @@ async function stageStability() {
   await wait('calm stage after stageStability', () => $('#focus-stage .calm-stage'))
 }
 
+// reconnectClearsGhostQuestion verifies a full replay (cut: 0) without an asks field clears any
+// stale open question left from before a long disconnect, including across chunked more:true batches.
+async function reconnectClearsGhostQuestion() {
+  const { take, talkOf } = await import('/chat.js')
+  await open('a')
+  await test('asks')
+  await wait('question open before simulated reconnect', () => $('#chat-ask'))
+  take({ session: 'a', cut: 0, set: [], more: true })
+  check('first chunk of replay with more:true does not prematurely clear open question', !!talkOf('a').asks)
+  take({ session: 'a', set: [], status: { state: 'done', inTurn: false } })
+  await wait('ghost question cleared after full replay without asks', () => !$('#chat-ask') && $('#text'))
+  check('full reconnect replay without asks clears stale question and restores composer',
+    !talkOf('a').asks && !$('#chat-ask') && !!$('#text'))
+  await test('answered')
+}
+
 // asyncSyncResilience verifies chat approvals survive offline/online transitions in place,
 // model picker falls back visibly when /api/offers fails, and Home question fetching retries
 // transient errors while backing off on 409 refused.
@@ -883,17 +899,16 @@ async function asyncSyncResilience() {
   const scrollBefore = slab.scrollTop
   stopClock(true)
   unheard(true)
-  await sleep(40)
   const sameNodeOff = $('#chat-ask') === askEl
   const declinedDisabledOff = [...askEl.querySelectorAll('button')].find(b => b.textContent.startsWith('Decline'))?.disabled
   stopClock(false)
   unheard(false)
-  await sleep(40)
   const sameNodeOn = $('#chat-ask') === askEl
+  const declinedEnabledOn = ![...askEl.querySelectorAll('button')].find(b => b.textContent.startsWith('Decline'))?.disabled
   const scrollAfter = askEl.querySelector('.diff-slab')?.scrollTop
   check('offline/online transitions update #chat-ask in place without destroying expanded diff or scroll position',
-    sameNodeOff && sameNodeOn && declinedDisabledOff === true && scrollBefore > 0 && scrollAfter === scrollBefore,
-    JSON.stringify({ sameNodeOff, sameNodeOn, declinedDisabledOff, scrollBefore, scrollAfter }))
+    sameNodeOff && sameNodeOn && declinedDisabledOff === true && declinedEnabledOn === true && scrollBefore > 0 && scrollAfter === scrollBefore,
+    JSON.stringify({ sameNodeOff, sameNodeOn, declinedDisabledOff, declinedEnabledOn, scrollBefore, scrollAfter }))
   await test('answered')
   await wait('composer back after offline chat-ask test', () => $('#text'))
 
@@ -1726,7 +1741,7 @@ async function badHash() {
   await open('a')
 }
 
-// signOutClearsStorage verifies both explicit sign-out and 401 wipe kept, draft:*, words:*, sending:*, starting.
+// signOutClearsStorage verifies both explicit sign-out and 401 wipe kept, recent:models, draft:*, words:*, sending:*, starting.
 async function signOutClearsStorage() {
   const seed = () => {
     localStorage.setItem('draft:a', 'secret draft')
@@ -1734,8 +1749,9 @@ async function signOutClearsStorage() {
     localStorage.setItem('words:a', '{"id":"q1","parts":[{"custom":"note"}]}')
     localStorage.setItem('sending:a', '{"key":"k1","say":"hi"}')
     localStorage.setItem('starting', '{"key":"k2","text":"start"}')
+    localStorage.setItem('recent:models', '["claude-opus-4-6"]')
   }
-  const leftovers = () => Object.keys(localStorage).filter(k => k === 'kept' || k === 'starting' || /^(draft|words|sending):/.test(k))
+  const leftovers = () => Object.keys(localStorage).filter(k => k === 'kept' || k === 'starting' || k === 'recent:models' || /^(draft|words|sending):/.test(k))
 
   // 1. Explicit sign-out of this device
   seed()
@@ -1827,6 +1843,7 @@ try {
   await noSidewaysOverflow()
   await darkDisabledButtons()
   await asyncSyncResilience()
+  await reconnectClearsGhostQuestion()
   await focusStage()
   await themeAndChoosers()
   await badHash()

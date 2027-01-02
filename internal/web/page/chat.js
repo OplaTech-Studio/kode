@@ -39,6 +39,7 @@ function showNotice(msg) {
 
 export function take(event, place) {
   const t = talkOf(event.session)
+  if (event.cut === 0) t.fresh = true
   if (event.cut !== undefined && event.cut < t.entries.length) {
     t.entries.length = event.cut
     t.dirty = Math.min(t.dirty, event.cut)
@@ -55,13 +56,15 @@ export function take(event, place) {
     t.status = event.status
     t.said = null
   }
-  if (event.asks) {
+  const asks = event.asks !== undefined ? event.asks : (!event.more && t.fresh && t.asks ? {} : undefined)
+  if (!event.more) t.fresh = false
+  if (asks) {
     const prev = t.asks
-    const gone = prev && prev.id !== event.asks.id && !answering.has(prev.id) && prev, mine = gone ? byThisPage(gone.id) : null
-    if (prev && prev.id !== event.asks.id && $('#sheet')?.open && $('#sheet').dataset.forQuestion === prev.id) $('#sheet').close()
+    const gone = prev && prev.id !== asks.id && !answering.has(prev.id) && prev, mine = gone ? byThisPage(gone.id) : null
+    if (prev && prev.id !== asks.id && $('#sheet')?.open && $('#sheet').dataset.forQuestion === prev.id) $('#sheet').close()
     if (gone && !mine && t === open) answeredElsewhere()
     if (prev && answering.has(prev.id)) t.answered = true
-    t.asks = event.asks.id ? event.asks : null
+    t.asks = asks.id ? asks : null
     syncQuestion(t.id, t.asks)
     t.over = !t.asks && !mine
     mine?.then(yes => {
