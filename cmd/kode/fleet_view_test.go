@@ -229,7 +229,7 @@ func TestTheListSaysWhereASessionWorksAndWhatItUsed(t *testing.T) {
 		row := r.rowsOf(v)[0]
 		text := rowText(row)
 		for _, want := range []string{
-			"in " + row.Dir + " itself, without a worktree",
+			"in " + row.Dir + " itself, without a copy",
 			"1 request · 900 in (0 cached) · 100 out · limits: none",
 		} {
 			if !strings.Contains(text, want) {
@@ -248,7 +248,7 @@ func TestTheListSaysWhereASessionWorksAndWhatItUsed(t *testing.T) {
 		r.add(fleet.Session{ID: "c33333", Name: "docs", State: fleet.Queued, Summary: "starts", Origin: r.repo, CWD: ""})
 
 		row := r.rowsOf(v)[0]
-		if text := rowText(row); !strings.Contains(text, "gets a worktree for "+row.Dir) {
+		if text := rowText(row); !strings.Contains(text, "gets a copy of "+row.Dir) {
 			t.Errorf("the row does not say where it will work:\n%s", text)
 		}
 	})
@@ -350,7 +350,7 @@ func TestAPromptInTheBoxStartsASession(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := "started fix the login test in the directory itself: without a worktree its edits and yours can collide"; notice != want {
+		if want := "started fix the login test in the directory itself: without a copy its edits and yours can collide"; notice != want {
 			t.Errorf("the notice says %q, want %q", notice, want)
 		}
 		row := r.find(id)

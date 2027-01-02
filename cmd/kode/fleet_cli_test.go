@@ -157,7 +157,7 @@ func TestStartingASessionFromTheShell(t *testing.T) {
 	row := rows[0]
 	for _, line := range []string{
 		"started " + row.ID + " in the background: fix the login test",
-		"it works in " + r.repo + " itself, without a worktree: its edits and yours can collide",
+		"it works in " + r.repo + " itself, without a copy: its edits and yours can collide",
 		"  kode attach " + row.ID + "   open it",
 		"  kode logs " + row.ID + "     what it said",
 		"  kode stop " + row.ID + "     end it",
@@ -206,12 +206,12 @@ func TestStartingASessionFromTheShell(t *testing.T) {
 func TestWhereABackgroundSessionSaysItWorks(t *testing.T) {
 	// A session that is given a worktree is one of a repository with a commit,
 	// which a unit test does not run git for.
-	if got, want := placeNote(fleet.Session{}), "  it works in a git worktree of its own, from the current commit\n"; got != want {
+	if got, want := placeNote(fleet.Session{}), "  it works in a copy of this folder, made from the last commit\n"; got != want {
 		t.Errorf("a session of its own worktree says %q, want %q", got, want)
 	}
 	// A path that carries escape codes is shown as it is, not acted on.
 	if got := placeNote(fleet.Session{CWD: "work\x1b[2Jrepo"}); strings.Contains(got, "\x1b") ||
-		!strings.Contains(got, "without a worktree: its edits and yours can collide") {
+		!strings.Contains(got, "without a copy: its edits and yours can collide") {
 		t.Errorf("a session in place says %q", got)
 	}
 }

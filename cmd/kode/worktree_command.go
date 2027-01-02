@@ -58,7 +58,7 @@ func (u *changesUI) worktrees(ctx context.Context, args string) (string, error) 
 	}
 	fields := strings.Fields(args)
 	if len(kept) == 0 && len(fields) < 2 {
-		return "no task worktrees; a task that works in its own worktree and changes files there leaves one", nil
+		return "no copies of " + u.app.home() + "; a session or a task that works in a copy of its own leaves one when it has changed files there", nil
 	}
 	switch len(fields) {
 	case 0:
@@ -82,7 +82,7 @@ func (u *changesUI) worktrees(ctx context.Context, args string) (string, error) 
 			return "", err
 		}
 		if !u.prompter.CanAnswer() {
-			return "", errors.New("changing the checkout or a worktree needs a terminal to confirm it")
+			return "", errors.New("this changes files, which needs a terminal to confirm it")
 		}
 		if wt.busy != "" {
 			return "", fmt.Errorf("%s (/bashes kill %s stops it)", wt.detail(u.now()), wt.busy)
@@ -128,8 +128,7 @@ type workedWorktree struct {
 	// one that this process is.
 	session   fleet.Session
 	kept, own bool
-	// home is where its changes go, in words: the checkout, or the folder of the user for a kode that
-	// works in a worktree itself.
+	// home is where its changes go, the folder of the user, as they read it.
 	home string
 	had  takenOver
 }
@@ -234,10 +233,7 @@ func (a *app) worktreesWithWork(ctx context.Context) ([]workedWorktree, error) {
 	if !a.fleet.Empty() {
 		sessions, _ = a.fleet.List(ctx) // they only give the names
 	}
-	home := "the checkout"
-	if folder, err := a.userFolder(); err == nil && folder != a.Workspace.CWD {
-		home = ui.ShortenPath(termSafe(folder), a.Workspace.UserHomeDir, 0)
-	}
+	home := a.home()
 	out := make([]workedWorktree, len(kept))
 	for i, wt := range kept {
 		if out[i], err = a.workIn(ctx, wt); err == nil {
@@ -292,7 +288,7 @@ func (a *app) userFolder() (string, error) {
 		return cmp.Or(a.background.origin, a.Workspace.CWD), nil
 	}
 	if inOwnWorktree(a.Workspace) {
-		return "", errors.New("kode was started in a worktree that it made itself, and nothing is applied to one: type /worktrees in your own folder")
+		return "", errors.New("kode was started in a copy that it made itself, and nothing is applied to one: type /worktrees in your own folder")
 	}
 	return a.Workspace.CWD, nil
 }
@@ -305,6 +301,15 @@ func inOwnWorktree(ws config.WorkspacePaths) bool {
 	}
 	_, inside := pathguard.BelowByIdentity(kept, ws.WorktreeRoot)
 	return inside
+}
+
+// home is that folder as the user reads it.
+func (a *app) home() string {
+	folder, err := a.userFolder()
+	if err != nil || folder == a.Workspace.CWD {
+		folder = a.Workspace.WorktreeRoot
+	}
+	return ui.ShortenPath(termSafe(folder), a.Workspace.UserHomeDir, 0)
 }
 
 // atHome returns the kode that has the folder of the user: this one, or one that is opened there.
@@ -384,12 +389,12 @@ func findWorktree(kept []workedWorktree, name string) (workedWorktree, error) {
 	if len(hits) == 1 {
 		return hits[0], nil
 	}
-	return workedWorktree{}, fmt.Errorf("%d task worktrees are named %q (/worktrees lists them)", len(hits), ui.TermSafe(name))
+	return workedWorktree{}, fmt.Errorf("%d copies are named %q (/worktrees lists them)", len(hits), ui.TermSafe(name))
 }
 
 func (u *changesUI) listWorktrees(kept []workedWorktree) string {
 	var b strings.Builder
-	b.WriteString("task worktrees:")
+	b.WriteString("copies of " + u.app.home() + ":")
 	for _, wt := range kept {
 		fmt.Fprintf(&b, "\n  %s  %s", ui.TermSafe(wt.name), wt.detail(u.now()))
 	}
@@ -402,7 +407,7 @@ func (u *changesUI) pickWorktree(ctx context.Context, kept []workedWorktree) (st
 	for i, wt := range kept {
 		items[i] = ui.PickItem{Label: wt.name, Note: wt.detail(u.now())}
 	}
-	idx, ok, err := u.prompter.Pick(ctx, "Task worktrees", items)
+	idx, ok, err := u.prompter.Pick(ctx, "Copies of "+u.app.home(), items)
 	if err != nil || !ok {
 		return "", ignoreInterrupt(err)
 	}
@@ -438,7 +443,7 @@ func (u *changesUI) openWorktree(ctx context.Context, wt workedWorktree) (string
 		if wt.inUse() {
 			then = ""
 		}
-		if said, err = u.show(ctx, "worktree "+wt.name, changes, then); err != nil || *u.next != "" || !u.prompter.CanAnswer() {
+		if said, err = u.show(ctx, "the copy "+wt.name, changes, then); err != nil || *u.next != "" || !u.prompter.CanAnswer() {
 			return said, err
 		}
 	}
@@ -471,7 +476,7 @@ func (u *changesUI) openWorktree(ctx context.Context, wt workedWorktree) (string
 		})
 	}
 	if !wt.kept {
-		actions = append(actions, action{ui.PickItem{Label: "Remove the worktree", Note: "with its branch"}, func() (string, error) { return u.removeWorktree(ctx, wt) }})
+		actions = append(actions, action{ui.PickItem{Label: "Remove the copy", Note: "with its branch"}, func() (string, error) { return u.removeWorktree(ctx, wt) }})
 	}
 	actions = append(actions, action{ui.PickItem{Label: "Leave it"}, func() (string, error) { return "", nil }})
 	items := make([]ui.PickItem, len(actions))
@@ -662,14 +667,14 @@ func (u *changesUI) apply(ctx context.Context, wt workedWorktree, changes gitCha
 	if err := home.applyPatch(ctx, f.patch); err != nil {
 		return "", err
 	}
+	if wt.own {
+		u.app.background.appliesHere()
+	}
 	home.keepApplied(wt.name, f.note)
 	u.tell(ctx, "worktree_update", fmt.Sprintf("The user applied the changes of task worktree %s to %s, uncommitted. Not applied: %s.", wt.name, wt.home, cmp.Or(strings.Join(f.open, ", "), "none")))
 	return fmt.Sprintf("✓ applied %s to %s%s", f.summary(), wt.home, said), nil
 }
 
-	if wt.own {
-		u.app.background.appliesHere()
-	}
 // leavesOut says what of wt never comes with changes.
 func (wt workedWorktree) leavesOut(changes gitChanges) (out string) {
 	dir := ui.TermSafe(wt.dir)

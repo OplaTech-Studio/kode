@@ -329,7 +329,7 @@ func TestIntegrationWorktreesApplyWhatFits(t *testing.T) {
 	put(t, r.repo, "README.md", "the user's own edit\n", 0o644)
 	before := filesOf(t, r.repo)
 	way := `to get it, tell kode: "work the rest of ` + name + ` into our files"`
-	r.refused("apply "+name, "README.md does not fit what is in the checkout by now, and nothing was changed there\n"+way)
+	r.refused("apply "+name, "README.md does not fit what is in "+r.repo+" by now, and nothing was changed there\n"+way)
 	sameFiles(t, filesOf(t, r.repo), before)
 	if told := r.session.History()[0].Content; !strings.Contains(told, "+from the task") {
 		t.Errorf("kode is to work it in, and knows only %q", told)
@@ -343,12 +343,12 @@ func TestIntegrationWorktreesApplyWhatFits(t *testing.T) {
 	if out := r.run("apply " + name); !strings.HasPrefix(out, "nothing was applied\n"+way) {
 		t.Errorf("without the rest: %q", out)
 	}
-	if got, want := r.term.asked[len(r.term.asked)-1], "README.md does not fit what is in the checkout by now. Apply the rest (a-new-file.txt, close.txt)?"; got != want {
+	if got, want := r.term.asked[len(r.term.asked)-1], "README.md does not fit what is in "+r.repo+" by now. Apply the rest (a-new-file.txt, close.txt)?"; got != want {
 		t.Errorf("asked %q, want %q", got, want)
 	}
 	sameFiles(t, filesOf(t, r.repo), before)
 
-	if out := r.run("apply " + name); !strings.Contains(out, "✓ applied 2 files · +2 -1 to the checkout, merged with what was there\nnot applied: README.md\n"+way) || strings.Contains(out, "remove") {
+	if out := r.run("apply " + name); !strings.Contains(out, "✓ applied 2 files · +2 -1 to "+r.repo+", merged with what was there\nnot applied: README.md\n"+way) || strings.Contains(out, "remove") {
 		t.Errorf("the rest: %q", out)
 	}
 	has("README.md", "the user's own edit\n")
@@ -362,7 +362,7 @@ func TestIntegrationWorktreesApplyWhatFits(t *testing.T) {
 
 	// Once somebody has brought the two together, it fits, and what the task did to its mode comes too.
 	put(t, dir, "README.md", "the user's own edit\nfrom the task\n", 0o755)
-	if out := r.run("apply " + name); !strings.Contains(out, "✓ applied 1 file · +1 -0 to the checkout, merged with what was there") {
+	if out := r.run("apply " + name); !strings.Contains(out, "✓ applied 1 file · +1 -0 to "+r.repo+", merged with what was there") {
 		t.Errorf("brought together: %q", out)
 	}
 	has("README.md", "the user's own edit\nfrom the task\n")
@@ -562,7 +562,7 @@ func TestIntegrationWorktreesRemoveAsks(t *testing.T) {
 	if got := r.git(r.repo, "branch", "--list", "worktree-*"); got != "" {
 		t.Errorf("branches left: %s", got)
 	}
-	if out := r.run(""); !strings.Contains(out, "no task worktrees") {
+	if out := r.run(""); !strings.Contains(out, "no copies of "+r.repo) {
 		t.Errorf("after removing: %q", out)
 	}
 }
@@ -622,8 +622,8 @@ func TestIntegrationWorktreesWithoutATerminal(t *testing.T) {
 	if out := r.run(second); !strings.Contains(out, "changes nothing") {
 		t.Errorf("clean worktree: %q", out)
 	}
-	r.refused("general-", "2 task worktrees")
-	r.refused("the-users-own", "0 task worktrees")
+	r.refused("general-", "2 copies are named")
+	r.refused("the-users-own", "0 copies are named")
 	for _, verb := range []string{"apply ", "commits ", "remove "} {
 		r.refused(verb+first, "needs a terminal")
 	}
@@ -643,7 +643,7 @@ func TestIntegrationWorktreesCommentsReachTheAgent(t *testing.T) {
 		t.Errorf("answer = %q", out)
 	}
 	told := lastUserMessage(r.session)
-	for _, want := range []string{"<diff_comments>", "worktree " + name, "- README.md\n  > +added line\n  why this?"} {
+	for _, want := range []string{"<diff_comments>", "the copy " + name, "- README.md\n  > +added line\n  why this?"} {
 		if !strings.Contains(told, want) {
 			t.Errorf("the agent reads %q, without %q", told, want)
 		}
@@ -654,7 +654,7 @@ func TestIntegrationWorktreesCommentsReachTheAgent(t *testing.T) {
 
 	// Sent, it starts the work, and nothing is asked about the worktree before.
 	r.term.send, r.term.asked = true, nil
-	if out := r.run(name); out != "" || len(r.term.asked) > 0 || *r.next != "Address my comments on the diff of worktree "+name+"." {
+	if out := r.run(name); out != "" || len(r.term.asked) > 0 || *r.next != "Address my comments on the diff of the copy "+name+"." {
 		t.Errorf("answer = %q, asked %q, %q is sent", out, r.term.asked, *r.next)
 	}
 }

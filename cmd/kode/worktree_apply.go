@@ -603,7 +603,7 @@ func (a *app) notTaken(ctx context.Context, start, head string) (commits string,
 	}
 	switch {
 	case len(all) > 0 && len(left) == 0:
-		return "", 0, errors.New("the branch of the checkout has all of its commits already")
+		return "", 0, fmt.Errorf("the branch of %s has all of its commits already", a.home())
 	case len(left) < len(all) && slices.Equal(all[:len(left)], left):
 		return all[len(left)] + ".." + head, len(left), nil
 	}
@@ -618,18 +618,18 @@ func (a *app) pickCommits(ctx context.Context, commits string) error {
 		for _, state := range []string{"rebase-merge", "rebase-apply"} { // in which git switches to no branch
 			if dir, err := a.runGit(ctx, gitRevParse, "--path-format=absolute", "--git-path", state); err == nil {
 				if _, err := os.Stat(dir); err == nil {
-					return errors.New("the checkout is in the middle of a rebase; finish it first, or apply the worktree instead")
+					return fmt.Errorf("%s is in the middle of a rebase; finish it first, or apply the changes instead", a.home())
 				}
 			}
 		}
-		return errors.New("the checkout is on no branch, and commits that are on none get lost; git switch -c <name> makes one, or apply the worktree instead")
+		return fmt.Errorf("%s is on no branch, and commits that are on none get lost; git switch -c <name> makes one, or apply the changes instead", a.home())
 	}
 	status, err := a.runGit(ctx, "status", "--porcelain", "--untracked-files=no", ignoreSubmoduleFiles)
 	if err != nil {
 		return err
 	}
 	if status != "" || a.pickUnderWay(ctx) {
-		return errors.New("the checkout has uncommitted changes; commit them first, or apply the worktree instead")
+		return fmt.Errorf("%s has uncommitted changes; commit them first, or apply the changes instead", a.home())
 	}
 	was, err := a.runGit(ctx, gitRevParse, "HEAD")
 	if err != nil {
@@ -653,7 +653,7 @@ func (a *app) pickCommits(ctx context.Context, commits string) error {
 	if backErr != nil {
 		return errors.Join(err, fmt.Errorf("going back failed; the branch was at %s: %w", was, backErr))
 	}
-	return fmt.Errorf("git could not put the commits on the checkout's branch, which is as it was: %w", err)
+	return fmt.Errorf("git could not put the commits on the branch of %s, which is as it was: %w", a.home(), err)
 }
 
 // pickUnderWay reports a cherry-pick in the checkout that is not finished.
@@ -671,7 +671,7 @@ func (a *app) nothingInTheWay(ctx context.Context, commits string) error {
 		return err
 	}
 	if merges != "0" {
-		return errors.New("there is a merge among the commits, which cannot be taken one by one; apply the worktree instead, or merge its branch with git")
+		return errors.New("there is a merge among the commits, which cannot be taken one by one; apply the changes instead, or merge its branch with git")
 	}
 	list, err := a.runGit(ctx, "rev-list", commits)
 	if err != nil {
@@ -694,7 +694,7 @@ func (a *app) nothingInTheWay(ctx context.Context, commits string) error {
 	}
 	for name := range bytes.SplitSeq(touched.Stdout, []byte{0}) {
 		if own := a.untrackedAt(string(name), known); own != "" {
-			return fmt.Errorf("the commits would overwrite %s, which is in the checkout but not in git; move it away first", ui.TermSafe(own))
+			return fmt.Errorf("the commits would overwrite %s, which is in %s but not in git; move it away first", ui.TermSafe(own), a.home())
 		}
 	}
 	return nil
@@ -718,9 +718,9 @@ func (a *app) untrackedAt(name string, tracked map[string]bool) string {
 
 // patchFits says why the checkout cannot take patch.
 func (a *app) patchFits(ctx context.Context, patch []byte) error {
-	const not = "the changes do not fit the files of the checkout, which are as they were: "
+	not := "the changes do not fit the files of " + a.home() + ", which are as they were: "
 	if _, err := a.rawGit(ctx, a.Workspace.WorktreeRoot, []string{"apply", "--whitespace=nowarn", "--check", "-"}, patch); err != nil {
-		return fmt.Errorf(not+"%w", err)
+		return fmt.Errorf("%s%w", not, err)
 	}
 	for _, section := range splitPatch(string(patch)) {
 		// git finds the last line of a file, which has no newline, in the middle of one that goes on
@@ -735,7 +735,7 @@ func (a *app) patchFits(ctx context.Context, patch []byte) error {
 			continue // where a link leads to has no newline
 		}
 		if text, err := a.WorkspaceRoot.ReadFile(was); err != nil || bytes.HasSuffix(text, []byte("\n")) {
-			return fmt.Errorf(not+"%s goes on behind what was its last line", ui.TermSafe(was))
+			return errors.New(not + ui.TermSafe(was) + " goes on behind what was its last line")
 		}
 	}
 	return nil

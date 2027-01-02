@@ -93,7 +93,7 @@ func TestIntegrationCommitsAreNotMergedByAProgramOfTheRepository(t *testing.T) {
 		put(t, where, "a.txt", text, 0o644)
 		r.git(where, "commit", "-am", text)
 	}
-	r.refused("commits "+name, "could not put the commits on the checkout's branch, which is as it was")
+	r.refused("commits "+name, "could not put the commits on the branch of "+r.repo+", which is as it was")
 	if got := filesOf(t, r.repo)["a.txt"]; !strings.Contains(got, "user") {
 		t.Errorf("a.txt is %q", got)
 	}

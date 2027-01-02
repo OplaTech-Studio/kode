@@ -509,7 +509,7 @@ func (r *Router) registerBuiltins() {
 	r.register(CommandSpec{
 		Name:        "worktrees",
 		ArgHint:     "[name|apply <name>|commits <name>|remove <name>]",
-		Description: "see what tasks changed in their worktrees, and apply it",
+		Description: "see and apply what sessions and tasks did in their copies",
 	}, onSession(r.opts.Conversation.Worktrees))
 	r.register(CommandSpec{
 		Name:        "rewind",

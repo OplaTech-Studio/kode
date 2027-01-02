@@ -279,9 +279,9 @@ func (s *supervisor) startFromShell(ctx context.Context, opts cliOptions, stdin 
 
 func placeNote(row fleet.Session) string {
 	if row.CWD == "" {
-		return "  it works in a git worktree of its own, from the current commit\n"
+		return "  it works in a copy of this folder, made from the last commit\n"
 	}
-	return "  it works in " + termSafe(row.CWD) + " itself, without a worktree: its edits and yours can collide\n"
+	return "  it works in " + termSafe(row.CWD) + " itself, without a copy: its edits and yours can collide\n"
 }
 
 // startLimits are the limits of the user's config with those of the flags over

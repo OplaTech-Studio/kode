@@ -121,7 +121,7 @@ func (r *appSessionResumer) withAway(ctx context.Context, mine []memory.SessionS
 // openAway opens row where it runs.
 func (r *appSessionResumer) openAway(row fleet.Session) error {
 	if r.opener == nil {
-		return fmt.Errorf("this session works in a worktree of its own; kode attach %s opens it", row.ID)
+		return fmt.Errorf("this session works in a copy of the folder; kode attach %s opens it", row.ID)
 	}
 	r.opener.there(row)
 	return nil

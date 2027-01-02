@@ -39,7 +39,7 @@ func TestIntegrationTheChangesOfASessionThatWaitsAreApplied(t *testing.T) {
 	c := openChangesRig(t, r.home, r.repo, r.gitIn)
 
 	// The list names the session, and nobody takes its worktree away under it.
-	if out := c.run(name); !strings.Contains(c.term.asked[0], "Apply it to the checkout | Leave it") {
+	if out := c.run(name); !strings.Contains(c.term.asked[0], "Apply it to "+r.repo+" | Leave it") {
 		t.Errorf("asked %q, said %q", c.term.asked, out)
 	}
 	c.refused("remove "+name, "still has it: kode stop "+id+", then /worktrees remove "+name)
@@ -194,8 +194,8 @@ func TestIntegrationWorktreesTakeBackWhatWasApplied(t *testing.T) {
 		t.Errorf("the list has %q", out)
 	}
 	r.term.absent = false
-	r.term.picks = []string{name, "Take back out of the checkout what was applied"}
-	if out := r.run(""); !strings.Contains(out, "✓ applied 2 files · +1 -2 to the checkout") {
+	r.term.picks = []string{name, "Take back out of " + r.repo + " what was applied"}
+	if out := r.run(""); !strings.Contains(out, "✓ applied 2 files · +1 -2 to "+r.repo+"") {
 		t.Errorf("taken back: %q", out)
 	}
 	if status := r.git(r.repo, "status", "--porcelain"); status != "?? mine.txt\n" {
@@ -263,7 +263,7 @@ func TestIntegrationWorktreesApplyAgainChangesNothingWhenItDoesNotFit(t *testing
 	put(t, dir, "mine.txt", "the task has one now\n", 0o644)
 	put(t, r.repo, "mine.txt", "and so has the user\n", 0o644)
 	before := filesOf(t, r.repo)
-	r.refused("apply "+name, "mine.txt does not fit what is in the checkout by now, and nothing was changed there")
+	r.refused("apply "+name, "mine.txt does not fit what is in "+r.repo+" by now, and nothing was changed there")
 	sameFiles(t, filesOf(t, r.repo), before)
 
 	// The user has gone on with the first part. It is theirs now, and nothing new has come.
@@ -276,7 +276,7 @@ func TestIntegrationWorktreesApplyAgainChangesNothingWhenItDoesNotFit(t *testing
 	}
 	sameFiles(t, filesOf(t, r.repo), before)
 	put(t, dir, "README.md", "from the task, in another way\n", 0o644)
-	r.refused("apply "+name, "README.md does not fit what is in the checkout by now, and nothing was changed there")
+	r.refused("apply "+name, "README.md does not fit what is in "+r.repo+" by now, and nothing was changed there")
 	sameFiles(t, filesOf(t, r.repo), before)
 
 	// The user has thrown it away: it comes as if for the first time.
@@ -318,10 +318,10 @@ func TestIntegrationWorktreesTakeOnlyTheNewCommits(t *testing.T) {
 	commit(dir, "two.txt")
 	commit(r.repo, "mine.txt") // so that they arrive as copies
 	r.git(r.repo, "switch", "-q", "--detach")
-	r.refused("commits "+name, "the checkout is on no branch, and commits that are on none get lost; git switch -c <name> makes one")
+	r.refused("commits "+name, r.repo+" is on no branch, and commits that are on none get lost; git switch -c <name> makes one")
 	r.git(r.repo, "switch", "-q", "-")
 	r.git(r.repo, "-c", "sequence.editor=sed -i.bak 1s/pick/edit/", "rebase", "-q", "-i", "HEAD~1")
-	r.refused("commits "+name, "the checkout is in the middle of a rebase; finish it first, or apply the worktree instead")
+	r.refused("commits "+name, r.repo+" is in the middle of a rebase; finish it first, or apply the changes instead")
 	r.git(r.repo, "rebase", "--quit")
 	r.git(r.repo, "switch", "-q", "main")
 	r.run("commits " + name)

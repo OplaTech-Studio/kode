@@ -391,7 +391,7 @@ func (s *supervisor) remove(ctx context.Context, row fleet.Session) (string, err
 			kept = err.Error()
 		}
 		if kept != "" {
-			said += fmt.Sprintf("; its worktree stays, with %s: %s", kept, row.Worktree)
+			said += fmt.Sprintf("; its copy stays, with %s: %s", kept, row.Worktree)
 			dir = row.CWD // the conversation belongs to that one
 		}
 	}
@@ -523,7 +523,7 @@ func (s *supervisor) start(ctx context.Context, d dispatch) (fleet.Session, erro
 	if a.checkGitRepository() != nil || a.Config.Agents.WorksInPlace(a.Workspace.WorktreeRoot, a.Workspace.UserHomeDir) {
 		row.CWD = row.Origin
 	} else if _, err := a.runGit(ctx, "rev-parse", "--quiet", "--verify", "HEAD^{commit}"); err != nil {
-		return row, errors.New("this repository has no commit that a worktree could start from: commit first, or list the repository in agents.in_place")
+		return row, errors.New("this repository has no commit that a copy could start from: commit first, or list the repository in agents.in_place")
 	}
 	return row, s.add(ctx, row, &fleet.Message{Text: d.prompt, Images: d.images})
 }

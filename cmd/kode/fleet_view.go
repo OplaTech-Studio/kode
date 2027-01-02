@@ -202,9 +202,9 @@ func (v *fleetView) row(row fleet.Session) ui.SessionRow {
 	case row.Worktree != "":
 		place = "branch " + row.Branch + " in " + ui.ShortenPath(row.Worktree, home, 0)
 	case row.CWD == "":
-		place = "gets a worktree for " + out.Dir
+		place = "gets a copy of " + out.Dir
 	default:
-		place += " itself, without a worktree"
+		place += " itself, without a copy"
 	}
 	model := row.Model
 	if row.Effort != "" {
@@ -276,9 +276,9 @@ func (v *fleetView) dispatch(ctx context.Context, prompt string, images []llm.Im
 		return "", "", err
 	}
 	v.agreed = ""
-	notice = "started " + row.Name + " in a worktree of its own"
+	notice = "started " + row.Name + " in a copy of the folder"
 	if row.CWD != "" {
-		notice = "started " + row.Name + " in the directory itself: without a worktree its edits and yours can collide"
+		notice = "started " + row.Name + " in the directory itself: without a copy its edits and yours can collide"
 	}
 	if n := v.working(ctx); n >= v.app.Config.Agents.MaxRunning {
 		notice += fmt.Sprintf("; it waits, as %d work already", n)
