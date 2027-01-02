@@ -29,7 +29,7 @@ const ciWorkflowPath = ".github/workflows/ci.yml"
 // its file: every target still runs, a failure still fails make, and no check
 // step is conditional or allowed to fail.
 var pinnedWiringSums = map[string]string{
-	"Makefile":     "273c6a2d3d39384b9b465eba2ddaa961a733f63977d39c75bb44d729e7c2f113",
+	"Makefile":     "4d1cf6e876ed28df2fda3fc954adecf914c21ac97bb4d7ddf4bbe0c8cf7608b8",
 	ciWorkflowPath: "c50952d0f1732e4424d41183071413a2f7d0f6e658bff237f5c2188b50eeca11",
 }
 
@@ -215,8 +215,8 @@ func TestGateWiringRejectsEdits(t *testing.T) {
 	}{
 		{"lint dropped from check", inMakefile, "check: fmt lint ", "check: fmt ", structural},
 		{"second check rule", inMakefile, "\ncheck: fmt", "\ncheck: fmt\ncheck: fmt", structural},
-		{"failure ignored", inMakefile, "--build-tags=integration\n", "--build-tags=integration || true\n", pinOnly},
-		{"recipe line that may fail", inMakefile, "\tgo test -race -timeout 25m ./...\n", "\t-go test -race ./...\n", pinOnly},
+		{"failure ignored", inMakefile, "exit $$fail\n", "exit 0\n", pinOnly},
+		{"recipe line that may fail", inMakefile, "\tgo tool govulncheck ./...\n", "\t-go tool govulncheck ./...\n", pinOnly},
 		{"shell replaced", inMakefile, "\nrun:\n", "\nSHELL = /usr/bin/true\nrun:\n", pinOnly},
 		{"errors ignored", inMakefile, "\nrun:\n", "\n.IGNORE:\nrun:\n", pinOnly},
 		{"base overridden", inMakefile, "BASE ?= origin/main", "override BASE = HEAD", pinOnly},

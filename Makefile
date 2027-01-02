@@ -13,14 +13,46 @@ build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o bin/kode ./cmd/kode
 
 # A test binary can end itself with status 0 before a single test runs, and go
-# test then reports ok. The repository gates are therefore run once more and
-# their two passes counted from outside the binary.
+# test then reports ok. The repository gates are therefore counted from go
+# test's own JSON event stream in the same pass, outside the test binary.
 test:
-	go test -race -timeout 25m ./...
-	@out="$$(go test -count=1 -v -run '^Test(ArchitectureGates|QualityGates)OnRepository$$' ./cmd/kode 2>&1)"; \
-	if [ "$$(printf '%s\n' "$$out" | grep -c '^--- PASS')" != 2 ]; then \
-		printf '%s\n' "$$out"; echo "test: the two repository gates did not both run and pass"; exit 1; \
-	fi
+	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	pkg="$$(go list -m)/cmd/kode"; \
+	rc=0; go test -race -timeout 25m -json ./... > "$$tmp/events.json" || rc=$$?; \
+	awk -v pkg="$$pkg" -v rc="$$rc" ' \
+		function field(line, key,    i, s) { \
+			i = index(line, "\"" key "\":\""); if (!i) return ""; \
+			s = substr(line, i + length(key) + 4); \
+			i = index(s, "\""); return i ? substr(s, 1, i - 1) : "" \
+		} \
+		function unescape(line,    i, s) { \
+			i = index(line, "\"Output\":\""); if (!i) return ""; \
+			s = substr(line, i + 10); sub(/"\}$$/, "", s); \
+			gsub(/\\n/, "\n", s); gsub(/\\t/, "\t", s); gsub(/\\r/, "\r", s); \
+			gsub(/\\"/, "\"", s); gsub(/\\\\/, "\\", s); return s \
+		} \
+		FNR == NR { \
+			act = field($$0, "Action"); p = field($$0, "Package"); t = field($$0, "Test"); \
+			if (act == "fail") { if (t != "") failt[p "\034" t] = 1; else failp[p] = 1 } \
+			if (act == "pass" && p == pkg && !index($$0, "\"Output\":")) { \
+				if (t == "TestArchitectureGatesOnRepository") arch = 1; \
+				if (t == "TestQualityGatesOnRepository") qual = 1; \
+			} \
+			next \
+		} \
+		{ \
+			act = field($$0, "Action"); p = field($$0, "Package"); t = field($$0, "Test"); \
+			if (act == "build-output") { printf "%s", unescape($$0); next } \
+			if (act != "output") next; \
+			if (t == "") { s = unescape($$0); if (s != "PASS\n") printf "%s", s } \
+			else if (failt[p "\034" t] || (rc != 0 && failp[p])) printf "%s", unescape($$0); \
+		} \
+		END { if (rc == 0 && !(arch && qual)) exit 2 } \
+	' "$$tmp/events.json" "$$tmp/events.json" || { \
+		if [ "$$rc" != 0 ]; then exit "$$rc"; fi; \
+		echo "test: the two repository gates did not both run and pass"; exit 1; \
+	}; \
+	[ "$$rc" = 0 ] || exit "$$rc"
 
 test-integration:
 	go test -race -tags=integration -timeout 25m ./...
@@ -29,15 +61,24 @@ bench:
 	go test -bench=. -benchmem -run=^$$ ./internal/codeindex ./internal/agent
 
 # The second pass lints the _linux.go files (Landlock, terminal, orphan
-# reaping) from any host. The third lints what only a macOS build without cgo
-# compiles. `GOOS=linux go tool golangci-lint` would build the linter itself for
-# Linux, so the host binary path is resolved first. The config is named:
-# golangci-lint would take a .golangci.json, .toml or .yaml over the .yml the
-# ratchet compares.
+# reaping) from non-Linux hosts; on Linux the host pass already covers them.
+# The third lints what only a macOS build without cgo compiles. Each pass runs
+# in parallel with its own cache subdir so builds never thrash one another.
+# `GOOS=linux go tool golangci-lint` would build the linter itself for Linux,
+# so the host binary path is resolved first. The config is named: golangci-lint
+# would take a .golangci.json, .toml or .yaml over the .yml the ratchet compares.
 lint:
-	go tool golangci-lint run --config .golangci.yml --build-tags=integration
-	GOOS=linux $$(go tool -n golangci-lint) run --config .golangci.yml --build-tags=integration
-	GOOS=darwin CGO_ENABLED=0 $$(go tool -n golangci-lint) run --config .golangci.yml --build-tags=integration
+	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	cache=$${GOLANGCI_LINT_CACHE:-$$(go env GOCACHE)/glc}; \
+	pids=""; \
+	GOLANGCI_LINT_CACHE="$$cache/host" go tool golangci-lint run --config .golangci.yml --allow-parallel-runners --build-tags=integration > "$$tmp/host.out" 2>&1 & pids="$$pids $$!"; \
+	if [ "$$(go env GOOS)" != "linux" ]; then \
+		GOOS=linux GOLANGCI_LINT_CACHE="$$cache/linux" $$(go tool -n golangci-lint) run --config .golangci.yml --allow-parallel-runners --build-tags=integration > "$$tmp/linux.out" 2>&1 & pids="$$pids $$!"; \
+	fi; \
+	GOOS=darwin CGO_ENABLED=0 GOLANGCI_LINT_CACHE="$$cache/darwin0" $$(go tool -n golangci-lint) run --config .golangci.yml --allow-parallel-runners --build-tags=integration > "$$tmp/darwin0.out" 2>&1 & pids="$$pids $$!"; \
+	fail=0; for p in $$pids; do wait "$$p" || fail=1; done; \
+	for f in "$$tmp/host.out" "$$tmp/linux.out" "$$tmp/darwin0.out"; do if [ -s "$$f" ]; then cat "$$f"; fi; done; \
+	exit $$fail
 
 fmt:
 	go tool golangci-lint fmt --config .golangci.yml
@@ -53,14 +94,20 @@ vuln:
 packages:
 	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	gomod=$$(go env GOMOD); root=$$(dirname "$$gomod"); \
+	pids=""; \
 	for os in darwin linux; do for cgo in 0 1; do \
-		GOOS=$$os CGO_ENABLED=$$cgo go list -tags integration -f '{{.Dir}}' ./... > "$$tmp/listed"; \
-		GOOS=$$os CGO_ENABLED=$$cgo go list -tags integration -deps -test -f '{{if not .Standard}}{{.Dir}}{{end}}' \
-			./... $$([ ! -d cmd/kode ] || echo ./cmd/kode) > "$$tmp/built"; \
-		sort -u "$$tmp/listed" > "$$tmp/matched"; \
-		awk -v root="$$root" '$$0 == root || index($$0, root "/") == 1' "$$tmp/built" | sort -u > "$$tmp/own"; \
-		comm -13 "$$tmp/matched" "$$tmp/own" >> "$$tmp/unchecked"; \
+		( set -e; tag="$$os$$cgo"; \
+			GOOS=$$os CGO_ENABLED=$$cgo go list -tags integration -f '{{.Dir}}' ./... > "$$tmp/listed.$$tag"; \
+			GOOS=$$os CGO_ENABLED=$$cgo go list -tags integration -deps -test -f '{{if not .Standard}}{{.Dir}}{{end}}' \
+				./... $$([ ! -d cmd/kode ] || echo ./cmd/kode) > "$$tmp/built.$$tag"; \
+			sort -u "$$tmp/listed.$$tag" > "$$tmp/matched.$$tag"; \
+			awk -v root="$$root" '$$0 == root || index($$0, root "/") == 1' "$$tmp/built.$$tag" | sort -u > "$$tmp/own.$$tag"; \
+			comm -13 "$$tmp/matched.$$tag" "$$tmp/own.$$tag" > "$$tmp/unchecked.$$tag"; \
+		) & pids="$$pids $$!"; \
 	done; done; \
+	fail=0; for p in $$pids; do wait "$$p" || fail=1; done; \
+	[ "$$fail" = 0 ] || exit 1; \
+	cat "$$tmp"/unchecked.* > "$$tmp/unchecked"; \
 	if [ -s "$$tmp/unchecked" ]; then echo "built, but not matched by ./..., so nothing lints or tests it:"; sort -u "$$tmp/unchecked"; exit 1; fi
 
 # A function is dead when every build that compiles its file finds no command
@@ -75,13 +122,18 @@ DEADCODE_BASELINE = cmd/kode/testdata/deadcode_baseline.txt
 deadcode:
 	@set -e; dc=$$(go tool -n deadcode); tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	root=$$(dirname "$$(go env GOMOD)"); builds="darwin/0 linux/0 $$(go env GOHOSTOS)/1"; \
-	for b in $$builds; do n=$${b%/*}$${b#*/}; \
-		GOOS=$${b%/*} CGO_ENABLED=$${b#*/} $$dc -tags integration ./... > "$$tmp/out"; \
-		sed -E 's#^(.*):[0-9]+:[0-9]+: unreachable func: (.*)$$#\1 \2#' "$$tmp/out" > "$$tmp/$$n.dead"; \
-		GOOS=$${b%/*} CGO_ENABLED=$${b#*/} go list -tags integration \
-			-f '{{range .GoFiles}}{{$$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .CgoFiles}}{{$$.Dir}}/{{.}}{{"\n"}}{{end}}' ./... > "$$tmp/out"; \
-		sed "s#^$$root/##" "$$tmp/out" > "$$tmp/$$n.files"; \
+	pids=""; \
+	for b in $$builds; do \
+		( set -e; n=$${b%/*}$${b#*/}; \
+			GOOS=$${b%/*} CGO_ENABLED=$${b#*/} $$dc -tags integration ./... > "$$tmp/$$n.out"; \
+			sed -E 's#^(.*):[0-9]+:[0-9]+: unreachable func: (.*)$$#\1 \2#' "$$tmp/$$n.out" > "$$tmp/$$n.dead"; \
+			GOOS=$${b%/*} CGO_ENABLED=$${b#*/} go list -tags integration \
+				-f '{{range .GoFiles}}{{$$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .CgoFiles}}{{$$.Dir}}/{{.}}{{"\n"}}{{end}}' ./... > "$$tmp/$$n.rawfiles"; \
+			sed "s#^$$root/##" "$$tmp/$$n.rawfiles" > "$$tmp/$$n.files"; \
+		) & pids="$$pids $$!"; \
 	done; \
+	fail=0; for p in $$pids; do wait "$$p" || fail=1; done; \
+	[ "$$fail" = 0 ] || exit 1; \
 	sort -u "$$tmp"/*.dead > "$$tmp/listed"; : > "$$tmp/alive"; \
 	for b in $$builds; do n=$${b%/*}$${b#*/}; \
 		awk 'FILENAME == ARGV[1] {built[$$0]; next} FILENAME == ARGV[2] {dead[$$0]; next} ($$1 in built) && !($$0 in dead)' \
