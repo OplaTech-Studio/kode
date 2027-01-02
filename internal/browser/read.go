@@ -57,7 +57,9 @@ func (c *pageCall) axTree(session string, params map[string]any) (axTree, error)
 func (c *pageCall) frameReader() func(elementTarget) (axTree, bool) {
 	frames := sync.OnceValue(c.frames)
 	return func(holder elementTarget) (axTree, bool) {
-		at := slices.IndexFunc(frames(), func(f *pageFrame) bool { return f.owner == holder })
+		at := slices.IndexFunc(frames(), func(f *pageFrame) bool {
+			return f.owner.session == holder.session && f.owner.backendNodeID == holder.backendNodeID
+		})
 		if at < 0 {
 			return axTree{}, false
 		}

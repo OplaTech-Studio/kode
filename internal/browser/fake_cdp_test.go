@@ -572,7 +572,7 @@ func (s *fakeCDPServer) dispatchCommand(
 		navStep, hasNav := s.clickTriggersNav[backendID]
 		s.mu.Unlock()
 
-		if strings.Contains(decl, "href") || strings.Contains(decl, "action") {
+		if strings.Contains(decl, "form[action]") {
 			reply(map[string]any{
 				"result": map[string]any{
 					"type":  "string",
@@ -581,7 +581,7 @@ func (s *fakeCDPServer) dispatchCommand(
 			})
 			return
 		}
-		if hasNav {
+		if hasNav && strings.Contains(decl, "this.click()") {
 			s.navigateItself(sessionID, navStep, fetchMu, pending, reqSeq)
 		}
 		reply(map[string]any{

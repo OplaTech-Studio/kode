@@ -68,11 +68,13 @@ type axNode struct {
 }
 
 // elementTarget is an element of a page or of a frame in it. Without a node it
-// is the document that session belongs to.
+// is the document that session belongs to. parent is the enclosing iframe
+// element, if any, up to the top page.
 type elementTarget struct {
 	session       string
 	backendNodeID int64
 	axURL         string
+	parent        *elementTarget
 }
 
 // axTree is the Accessibility.getFullAXTree answer for one document.
@@ -103,6 +105,7 @@ type axFrame struct {
 type axWriter struct {
 	refs      map[string]elementTarget
 	doc       *axDocument
+	holder    *elementTarget
 	from      int64
 	limit     int
 	truncated bool
@@ -112,7 +115,7 @@ type axWriter struct {
 // of its frames, which inside reads, below the elements that hold them.
 func formatAXSnapshot(rawURL, rawTitle string, page axTree, inside func(elementTarget) (axTree, bool)) (formatted string, refs map[string]elementTarget, nodeCount int) {
 	w := &axWriter{refs: make(map[string]elementTarget)}
-	doc := w.write(page, 0, len(page.nodes)+1)
+	doc := w.write(page, 0, len(page.nodes)+1, nil)
 	doc.onScreen()
 	// The frames may not push the page out of a result that would hold it. When
 	// little room is left, it goes to a file, which holds all.
@@ -124,7 +127,8 @@ func formatAXSnapshot(rawURL, rawTitle string, page axTree, inside func(elementT
 		f := pending[0]
 		pending = pending[1:]
 		if tree, ok := inside(f.holder); ok {
-			f.url, f.shown = tree.url, w.write(tree, f.depth+1, min(left, maxFrameNodes))
+			holder := f.holder
+			f.url, f.shown = tree.url, w.write(tree, f.depth+1, min(left, maxFrameNodes), &holder)
 			left -= len(f.shown.lines)
 			pending = append(pending, f.shown.frames...)
 		}
@@ -158,7 +162,7 @@ func (d *axDocument) appendTo(lines []string) []string {
 }
 
 // write returns the document of tree, indented by depth, in up to limit lines.
-func (w *axWriter) write(tree axTree, depth, limit int) *axDocument {
+func (w *axWriter) write(tree axTree, depth, limit int, holder *elementTarget) *axDocument {
 	byID := make(map[string]axNode, len(tree.nodes))
 	hasParent := make(map[string]bool, len(tree.nodes))
 	for _, n := range tree.nodes {
@@ -179,7 +183,7 @@ func (w *axWriter) write(tree axTree, depth, limit int) *axDocument {
 	if len(roots) == 0 && len(tree.nodes) > 0 && tree.nodes[0].NodeID != "" {
 		roots = []string{tree.nodes[0].NodeID}
 	}
-	w.doc, w.from, w.limit, w.truncated = &axDocument{}, tree.from, limit, false
+	w.doc, w.holder, w.from, w.limit, w.truncated = &axDocument{}, holder, tree.from, limit, false
 	for _, id := range roots {
 		w.node(tree.session, byID, id, depth, "")
 	}
@@ -216,12 +220,12 @@ func (w *axWriter) node(session string, byID map[string]axNode, id string, depth
 	}
 	if lowerRole == "iframe" && !node.Ignored {
 		w.doc.frames = append(w.doc.frames, &axFrame{
-			line: len(w.doc.lines), depth: depth, holder: elementTarget{session: session, backendNodeID: node.BackendDOMNodeID},
+			line: len(w.doc.lines), depth: depth, holder: elementTarget{session: session, backendNodeID: node.BackendDOMNodeID, parent: w.holder},
 		})
 	}
 
 	if !node.Ignored && shouldRenderAXNode(lowerRole, node) {
-		w.doc.lines = append(w.doc.lines, renderAXNodeLine(session, node, role, lowerRole, depth, w.refs))
+		w.doc.lines = append(w.doc.lines, renderAXNodeLine(session, node, role, lowerRole, depth, w.holder, w.refs))
 		depth++
 		parentName = cmp.Or(nodeName, parentName)
 	}
@@ -312,7 +316,7 @@ func shouldAssignRef(lowerRole string, n axNode) bool {
 	return false
 }
 
-func renderAXNodeLine(session string, n axNode, role, lowerRole string, depth int, refs map[string]elementTarget) string {
+func renderAXNodeLine(session string, n axNode, role, lowerRole string, depth int, holder *elementTarget, refs map[string]elementTarget) string {
 	var b strings.Builder
 	b.WriteString(indentAX(depth))
 
@@ -330,6 +334,7 @@ func renderAXNodeLine(session string, n axNode, role, lowerRole string, depth in
 			session:       session,
 			backendNodeID: n.BackendDOMNodeID,
 			axURL:         propURL,
+			parent:        holder,
 		}
 		b.WriteString("[" + ref + "] ")
 	}

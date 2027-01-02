@@ -45,6 +45,23 @@ func TestAClickThatCannotReachItsElementIsNotSent(t *testing.T) {
 	}
 }
 
+// If aim's JavaScript fails (for example when the page raises an error or the
+// context is gone), click must not blindly click the element's center.
+func TestAimErrorDoesNotClickBlindly(t *testing.T) {
+	t.Parallel()
+	h := newActHarness(t)
+	h.cdp.answer = func(_ string, params map[string]any) map[string]any {
+		if decl, _ := params["functionDeclaration"].(string); strings.Contains(decl, "elementFromPoint") {
+			return map[string]any{"exceptionDetails": map[string]any{"text": "Uncaught Error: broken"}}
+		}
+		return nil
+	}
+	out := h.run(t, "browser_click", map[string]any{"ref": "e3"})
+	if !out.IsError || len(h.cdp.sent("Input.dispatchMouseEvent")) != 0 {
+		t.Errorf("click after aim error = %+v with %d mouse events, want error and no mouse click", out, len(h.cdp.sent("Input.dispatchMouseEvent")))
+	}
+}
+
 // Text for what is no field went to the field that had the cursor before.
 func TestTypingGoesOnlyIntoAField(t *testing.T) {
 	t.Parallel()

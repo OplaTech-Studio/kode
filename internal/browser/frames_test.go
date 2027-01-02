@@ -173,3 +173,146 @@ func TestBrowserWaitsForTextInAFrame(t *testing.T) {
 		t.Fatalf("wait_for = %+v", out)
 	}
 }
+
+func assertNoMouseClick(t *testing.T, h *browserHarness) {
+	t.Helper()
+	for _, ev := range h.cdp.sent("Input.dispatchMouseEvent") {
+		if ev["type"] == "mousePressed" || ev["type"] == "mouseReleased" {
+			t.Errorf("sent mouse click %v on refused target", ev)
+		}
+	}
+}
+
+// A click into a same-origin frame whose holder is covered in the parent page
+// must fail, report what covers it, and send no mouse click.
+func TestClickIntoCoveredSameOriginFrameIsRefused(t *testing.T) {
+	t.Parallel()
+	h := newActHarness(t)
+	h.cdp.answer = func(method string, params map[string]any) map[string]any {
+		switch method {
+		case "Page.getFrameTree":
+			return map[string]any{"frameTree": map[string]any{
+				"frame":       map[string]any{"id": "page-1", "url": "https://approved.example/"},
+				"childFrames": []map[string]any{{"frame": map[string]any{"id": "same", "url": "https://approved.example/same"}}},
+			}}
+		case "DOM.getFrameOwner":
+			return map[string]any{"backendNodeId": 201}
+		case "Accessibility.getFullAXTree":
+			if params["frameId"] == "same" {
+				return map[string]any{"nodes": []map[string]any{axTestNode("1", "RootWebArea", "", 10, "2"), axTestNode("2", "button", "Pay now", 301)}}
+			}
+			return map[string]any{"nodes": []map[string]any{axTestNode("1", "RootWebArea", "", 1, "2"), axTestNode("2", "Iframe", "Pay", 201)}}
+		case "Runtime.callFunctionOn":
+			if params["objectId"] == "obj-201" && strings.Contains(params["functionDeclaration"].(string), "elementFromPoint") {
+				return map[string]any{"result": map[string]any{"value": map[string]any{"why": "covered", "over": `div "Accept all"`}}}
+			}
+		}
+		return nil
+	}
+	snap := h.run(t, "browser_snapshot", map[string]any{})
+	out := h.run(t, "browser_click", map[string]any{"ref": findRefForLabel(t, snap.Content, "button", "Pay now")})
+	if !out.IsError || !strings.Contains(out.Content, `div "Accept all"`) || len(h.cdp.sent("Input.dispatchMouseEvent")) != 0 {
+		t.Errorf("covered same-origin frame click = %+v, mouse=%v", out, h.cdp.sent("Input.dispatchMouseEvent"))
+	}
+}
+
+// A click into a cross-origin frame whose holder is covered in the parent page
+// must fail and report the parent overlay without sending a mouse click.
+func TestClickIntoCoveredCrossOriginFrameIsRefused(t *testing.T) {
+	t.Parallel()
+	h := newActHarness(t)
+	h.cdp.answer = func(method string, params map[string]any) map[string]any {
+		inFrame := params["session"] == "sess-frame"
+		switch {
+		case method == "Accessibility.getFullAXTree" && !inFrame:
+			return map[string]any{"nodes": []map[string]any{axTestNode("1", "RootWebArea", "", 1, "2"), axTestNode("2", "Iframe", "Shop", 201)}}
+		case method == "Page.getFrameTree" && inFrame:
+			return map[string]any{"frameTree": map[string]any{"frame": map[string]any{"id": "frame-far", "url": "https://shop.example/"}}}
+		case method == "DOM.getFrameOwner" && !inFrame && params["frameId"] == "frame-far":
+			return map[string]any{"backendNodeId": 201}
+		case method == "Runtime.callFunctionOn" && !inFrame && params["objectId"] == "obj-201" && strings.Contains(params["functionDeclaration"].(string), "elementFromPoint"):
+			return map[string]any{"result": map[string]any{"value": map[string]any{"why": "covered", "over": `dialog "Cookies"`}}}
+		case method == "Runtime.callFunctionOn" && inFrame && strings.Contains(params["functionDeclaration"].(string), ":hover"):
+			return map[string]any{"result": map[string]any{"value": false}}
+		}
+		return nil
+	}
+	h.cdp.emitEvent("sess-1", "Target.attachedToTarget", map[string]any{
+		"sessionId": "sess-frame", "targetInfo": map[string]any{"targetId": "frame-far", "type": "iframe"},
+	})
+	snap := h.run(t, "browser_snapshot", map[string]any{})
+	out := h.run(t, "browser_click", map[string]any{"ref": findRefForLabel(t, snap.Content, "button", "Continue")})
+	if !out.IsError || !strings.Contains(out.Content, `dialog "Cookies"`) {
+		t.Errorf("covered OOPIF click = %+v, want dialog Cookies", out)
+	}
+	assertNoMouseClick(t, h)
+}
+
+// If the pointer never reaches a cross-origin element after all retries,
+// pointAt must refuse instead of clicking blindly.
+func TestClickIntoUnreachableCrossOriginFrameIsRefused(t *testing.T) {
+	t.Parallel()
+	h := newActHarness(t)
+	h.cdp.answer = func(method string, params map[string]any) map[string]any {
+		inFrame := params["session"] == "sess-frame"
+		switch {
+		case method == "Accessibility.getFullAXTree" && !inFrame:
+			return map[string]any{"nodes": []map[string]any{axTestNode("1", "RootWebArea", "", 1, "2"), axTestNode("2", "Iframe", "Shop", 201)}}
+		case method == "Page.getFrameTree" && inFrame:
+			return map[string]any{"frameTree": map[string]any{"frame": map[string]any{"id": "frame-far", "url": "https://shop.example/"}}}
+		case method == "DOM.getFrameOwner" && !inFrame && params["frameId"] == "frame-far":
+			return map[string]any{"backendNodeId": 201}
+		case method == "Runtime.callFunctionOn" && inFrame && strings.Contains(params["functionDeclaration"].(string), ":hover"):
+			return map[string]any{"result": map[string]any{"value": false}}
+		}
+		return nil
+	}
+	h.cdp.emitEvent("sess-1", "Target.attachedToTarget", map[string]any{
+		"sessionId": "sess-frame", "targetInfo": map[string]any{"targetId": "frame-far", "type": "iframe"},
+	})
+	snap := h.run(t, "browser_snapshot", map[string]any{})
+	out := h.run(t, "browser_click", map[string]any{"ref": findRefForLabel(t, snap.Content, "button", "Continue")})
+	if !out.IsError || !strings.Contains(out.Content, "something else lies over") {
+		t.Errorf("unreachable OOPIF click = %+v, want error", out)
+	}
+	assertNoMouseClick(t, h)
+}
+
+// A frame nested inside another frame also checks what covers its holder in the
+// middle frame.
+func TestClickIntoCoveredNestedFrameIsRefused(t *testing.T) {
+	t.Parallel()
+	h := newActHarness(t)
+	h.cdp.answer = func(method string, params map[string]any) map[string]any {
+		inOuter := params["session"] == "sess-outer"
+		switch {
+		case method == "Accessibility.getFullAXTree" && !inOuter:
+			return map[string]any{"nodes": []map[string]any{axTestNode("1", "RootWebArea", "", 1, "2"), axTestNode("2", "Iframe", "Outer", 201)}}
+		case method == "Accessibility.getFullAXTree" && inOuter && params["frameId"] == nil:
+			return map[string]any{"nodes": []map[string]any{axTestNode("1", "RootWebArea", "", 20, "2"), axTestNode("2", "Iframe", "Inner", 301)}}
+		case method == "Accessibility.getFullAXTree" && inOuter && params["frameId"] == "frame-inner":
+			return map[string]any{"nodes": []map[string]any{axTestNode("1", "RootWebArea", "", 30, "2"), axTestNode("2", "button", "Deep", 401)}}
+		case method == "Page.getFrameTree" && inOuter:
+			return map[string]any{"frameTree": map[string]any{
+				"frame":       map[string]any{"id": "frame-outer", "url": "https://outer.example/"},
+				"childFrames": []map[string]any{{"frame": map[string]any{"id": "frame-inner", "url": "https://outer.example/inner"}}},
+			}}
+		case method == "DOM.getFrameOwner" && !inOuter && params["frameId"] == "frame-outer":
+			return map[string]any{"backendNodeId": 201}
+		case method == "DOM.getFrameOwner" && inOuter && params["frameId"] == "frame-inner":
+			return map[string]any{"backendNodeId": 301}
+		case method == "Runtime.callFunctionOn" && inOuter && params["objectId"] == "obj-301" && strings.Contains(params["functionDeclaration"].(string), "elementFromPoint"):
+			return map[string]any{"result": map[string]any{"value": map[string]any{"why": "covered", "over": `div "Overlay in outer"`}}}
+		}
+		return nil
+	}
+	h.cdp.emitEvent("sess-1", "Target.attachedToTarget", map[string]any{
+		"sessionId": "sess-outer", "targetInfo": map[string]any{"targetId": "frame-outer", "type": "iframe"},
+	})
+	snap := h.run(t, "browser_snapshot", map[string]any{})
+	out := h.run(t, "browser_click", map[string]any{"ref": findRefForLabel(t, snap.Content, "button", "Deep")})
+	if !out.IsError || !strings.Contains(out.Content, `div "Overlay in outer"`) {
+		t.Errorf("covered nested frame click = %+v, want Overlay in outer", out)
+	}
+	assertNoMouseClick(t, h)
+}

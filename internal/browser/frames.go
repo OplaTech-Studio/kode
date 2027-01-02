@@ -160,23 +160,6 @@ func (c *pageCall) isReady(f *frameSession) bool {
 	}
 }
 
-// holders returns the elements that hold the processes target is in, from the
-// one closest to it to the one in the process of the page.
-func (c *pageCall) holders(target elementTarget) (holders []elementTarget, err error) {
-	if target.session == c.tab.sessionID {
-		return nil, nil
-	}
-	frames := c.frames()
-	for at := target.session; at != c.tab.sessionID; at = holders[len(holders)-1].session {
-		i := slices.IndexFunc(frames, func(f *pageFrame) bool { return f.session == at && f.ownProcess() })
-		if i < 0 {
-			return nil, errGone
-		}
-		holders = append(holders, frames[i].owner)
-	}
-	return holders, nil
-}
-
 // document returns the document that f shows, to run JavaScript on.
 func (c *pageCall) document(f *pageFrame) (elementTarget, error) {
 	if f.ownProcess() {
