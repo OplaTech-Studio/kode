@@ -13,29 +13,42 @@ import (
 
 // textEdit is one replacement of edit_file.
 type textEdit struct {
-	OldText    string `json:"old_text"`
-	NewText    string `json:"new_text"`
-	ReplaceAll bool   `json:"replace_all"`
+	OldText, NewText string
+	ReplaceAll       bool
+}
+
+// sentEdit is a textEdit as the model sends it.
+type sentEdit struct {
+	OldText    string  `json:"old_text"`
+	NewText    *string `json:"new_text"` // nil when the call has none, which must not delete the old text
+	ReplaceAll bool    `json:"replace_all"`
 }
 
 type editFileArgs struct {
 	Path string `json:"path"`
-	textEdit
-	Edits []textEdit `json:"edits"`
+	sentEdit
+	Sent  []sentEdit `json:"edits"`
+	Edits []textEdit `json:"-"` // every replacement, also one given as old_text and new_text
 }
 
-// decodeEditFileArgs reads an edit_file call; its Edits hold every replacement,
-// also one given as old_text and new_text.
+// decodeEditFileArgs reads an edit_file call.
 func decodeEditFileArgs(raw json.RawMessage) (editFileArgs, *CallOutput) {
 	args, argErr := DecodeToolArgs[editFileArgs](raw, "edit_file")
 	if argErr != nil {
 		return args, argErr
 	}
 	switch {
-	case len(args.Edits) == 0:
-		args.Edits = []textEdit{args.textEdit}
-	case args.OldText != "" || args.NewText != "":
+	case len(args.Sent) == 0:
+		args.Sent = []sentEdit{args.sentEdit}
+	case args.OldText != "" || args.NewText != nil && *args.NewText != "":
 		return args, &CallOutput{Content: "edit_file: give old_text and new_text, or edits, not both", IsError: true}
+	}
+	for _, e := range args.Sent {
+		edit := textEdit{OldText: e.OldText, ReplaceAll: e.ReplaceAll}
+		if e.NewText != nil {
+			edit.NewText = *e.NewText
+		}
+		args.Edits = append(args.Edits, edit)
 	}
 	changes := slices.ContainsFunc(args.Edits, func(e textEdit) bool { return e.OldText != e.NewText })
 	for i, e := range args.Edits {
@@ -43,6 +56,8 @@ func decodeEditFileArgs(raw json.RawMessage) (editFileArgs, *CallOutput) {
 		switch {
 		case e.OldText == "":
 			problem = "old_text must not be empty"
+		case args.Sent[i].NewText == nil:
+			problem = `new_text is missing; send "" to take old_text out`
 		case !changes:
 			problem = "old_text and new_text are identical"
 		default:

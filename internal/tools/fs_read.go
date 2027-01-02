@@ -42,6 +42,22 @@ type readFileArgs struct {
 	Path      string `json:"path"`
 	StartLine int    `json:"start_line,omitempty"`
 	EndLine   int    `json:"end_line,omitempty"`
+
+	// What other agents call the part to read: how many lines from which one on.
+	Offset int `json:"offset,omitempty"`
+	Limit  int `json:"limit,omitempty"`
+}
+
+// inOurLines gives the part of the file that Offset and Limit ask for as its first and last
+// line. Of a notebook they would show the JSON, which nobody means by them.
+func (a *readFileArgs) inOurLines() {
+	if a.StartLine > 0 || a.EndLine > 0 || a.Offset <= 0 && a.Limit <= 0 || isNotebook(a.Path) {
+		return
+	}
+	a.StartLine = max(1, a.Offset)
+	if a.Limit > 0 {
+		a.EndLine = a.StartLine + a.Limit - 1
+	}
 }
 
 type readFileTool struct {
@@ -78,8 +94,8 @@ func (t *readFileTool) Spec() llm.ToolSpec {
 }
 
 func (t *readFileTool) Risk(raw json.RawMessage) (RiskLevel, string) {
-	var a readFileArgs
-	_ = json.Unmarshal(raw, &a)
+	a, _ := DecodeToolArgs[readFileArgs](raw, "read_file")
+	a.inOurLines()
 	label := strings.TrimSpace(a.Path)
 	if below, err := filepath.Rel(t.state.ws.SandboxTmpDir, label); err == nil && filepath.IsLocal(below) {
 		label = "$TMPDIR/" + below // as a command writes it, and as read_file takes it
@@ -100,6 +116,7 @@ func (t *readFileTool) check(ctx context.Context, raw json.RawMessage) (args rea
 	if args, denied = DecodeToolArgs[readFileArgs](raw, "read_file"); denied != nil {
 		return args, ac, denied
 	}
+	args.inOurLines()
 	if args.Path = strings.TrimSpace(args.Path); args.Path == "" {
 		return args, ac, &CallOutput{Content: "read_file: path is required", IsError: true}
 	}

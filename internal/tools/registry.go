@@ -533,6 +533,7 @@ func (r *Registry) callable(name string) (Tool, bool) {
 // Execute invokes the named tool with PreToolUse / PostToolUse lifecycle hooks,
 // strict pre-hook deny ordering, updated_input re-authorization, and Smart Output Truncation.
 func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessage) (CallOutput, error) {
+	args = inOurNames(name, args)
 	out, err := r.execute(ctx, name, args)
 	if r.watch != nil && err == nil && r.fsState != nil {
 		r.watch(AgentFromContext(ctx, r.fsState.defaultAuth, r.fsState.defaultTracker).Name, name, args, out)
@@ -775,7 +776,7 @@ func (r *Registry) Risk(name string, args json.RawMessage) (RiskLevel, string) {
 	if !ok {
 		return RiskExecShell, name
 	}
-	return t.Risk(args)
+	return t.Risk(inOurNames(name, args))
 }
 
 // Close releases any auxiliary *os.Root handles opened during the session.

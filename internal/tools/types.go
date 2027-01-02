@@ -579,7 +579,7 @@ func sha256Bytes(data []byte) [32]byte {
 
 func DecodeToolArgs[T any](raw json.RawMessage, toolName string) (T, *CallOutput) {
 	var parsed T
-	if err := json.Unmarshal(raw, &parsed); err != nil {
+	if err := json.Unmarshal(inOurTypes[T](raw), &parsed); err != nil {
 		return parsed, &CallOutput{
 			Content: "invalid " + toolName + " arguments: " + err.Error(),
 			IsError: true,

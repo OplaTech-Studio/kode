@@ -35,6 +35,47 @@ func TestWriteFileWithoutContentChangesNothing(t *testing.T) {
 	execToolOK(t, reg, "write_file", map[string]any{"path": "notes.md", "content": ""})
 }
 
+// Other agents call the arguments otherwise, and models send those names by habit. A hook
+// sees the names of kode.
+func TestFileToolsTakeTheNamesOfOtherAgents(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	env.cfg.Hooks.PreToolUse = []config.LifecycleHook{{Name: "guard", Command: []string{"guard"}}}
+	var judged []string
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.Runner = func(_ context.Context, spec procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
+			judged = append(judged, string(spec.Stdin))
+			return procgroup.Result{}, nil
+		}
+	})
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "f", numbered())
+	for _, tc := range []struct {
+		args              map[string]any
+		label, has, hasNo string
+	}{
+		{map[string]any{"file_path": "f", "offset": 30, "limit": 2}, "read_file f:30-31", "31\tline 31\n... [69 more", "line 29"},
+		{map[string]any{"file_path": "f", "offset": "99"}, "read_file f:99-", "100\tline 100", "line 98"},
+		{map[string]any{"path": "f", "limit": 3}, "read_file f:1-3", "3\tline 3\n... [97 more", "line 4\n"},
+		{map[string]any{"path": "f", "start_line": 7, "end_line": 7, "offset": 30}, "read_file f:7-7", "7\tline 7\n", "line 30"},
+	} {
+		if _, label := reg.Risk("read_file", mustJSON(t, tc.args)); label != tc.label {
+			t.Errorf("%v is shown as %q", tc.args, label)
+		}
+		if out := execToolOK(t, reg, "read_file", tc.args); !strings.Contains(out.Content, tc.has) || strings.Contains(out.Content, tc.hasNo) {
+			t.Errorf("%v reads\n%s", tc.args, out.Content)
+		}
+	}
+	execToolOK(t, reg, "write_file", map[string]any{"file_path": "g", "content": "x"})
+	for _, call := range judged {
+		if !strings.Contains(call, `"path":"`) || strings.Contains(call, "file_path") {
+			t.Errorf("the hook was asked about %s", call)
+		}
+	}
+	if len(judged) != 5 {
+		t.Errorf("the hook was asked %d times", len(judged))
+	}
+}
+
 // Of a file too big to read a mention shows the start, and does not say of lines
 // further down that they do not exist.
 func TestAMentionOfLinesDeepInAHugeFileSaysHowToReadThem(t *testing.T) {

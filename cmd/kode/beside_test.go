@@ -161,7 +161,7 @@ func TestEveryCommandBesideATurn(t *testing.T) {
 	}
 	interrupt := make(chan os.Signal, 1)
 	s := r.open(func(o *cliOptions) { o.InterruptCh, o.Interrupt = interrupt, func() { interrupt <- os.Interrupt } })
-	s.answersWith("work\r", "Read(a.txt)")
+	s.answersWith("work\r", "Read(a.txt:")
 	tested := ""
 	for _, c := range besideATurn {
 		s.answersWith(c.line+"\r", c.says)

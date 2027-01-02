@@ -779,7 +779,7 @@ func (r *Registry) KnowFrom(history []llm.Message, saved time.Time) {
 			var args struct {
 				Path string `json:"path"`
 			}
-			if !slices.Contains([]string{"read_file", "edit_file", "write_file", notebookEditName}, call.Name) || json.Unmarshal([]byte(call.Arguments), &args) != nil {
+			if !slices.Contains([]string{"read_file", "edit_file", "write_file", notebookEditName}, call.Name) || json.Unmarshal(inOurNames(call.Name, json.RawMessage(call.Arguments)), &args) != nil {
 				continue
 			}
 			if name, ok := s.fileName(args.Path); ok {
