@@ -187,7 +187,7 @@ func unavailable(err error) bool {
 	}
 	switch api.StatusCode {
 	// The account has nothing left or is closed, or the model is gone: that happens in the middle of the night.
-	case http.StatusPaymentRequired, http.StatusForbidden, http.StatusNotFound, http.StatusTooManyRequests:
+	case http.StatusPaymentRequired, http.StatusForbidden, http.StatusNotFound, http.StatusRequestTimeout, http.StatusGone, http.StatusFailedDependency, http.StatusTooManyRequests:
 		return true
 	}
 	return api.StatusCode >= http.StatusInternalServerError
