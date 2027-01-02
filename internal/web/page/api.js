@@ -18,6 +18,12 @@ export const onSignedOut = f => { signedOut = f }
 // computer, and this only to kode.
 export const kept = () => localStorage.getItem('kept') || ''
 export const keep = text => localStorage.setItem('kept', text)
+// forget clears auth proof and session drafts from localStorage when this device signs out.
+export function forget() {
+  for (const key of Object.keys(localStorage)) {
+    if (key === 'kept' || key === 'starting' || /^(draft|words|sending):/.test(key)) localStorage.removeItem(key)
+  }
+}
 
 // slow is called when kode takes long to answer: the computer may be asleep.
 let slow = () => {}
@@ -44,6 +50,6 @@ export async function ask(path, body, { quietly = false, time = 30000, last = fa
     clearTimeout(late)
   }
   if (answer.ok) return said
-  if (answer.status === 401 && !quietly) signedOut()
+  if (answer.status === 401 && !quietly) { forget(); signedOut() }
   throw new Problem(said.code, sentence(said.text || 'That did not work.'), said)
 }

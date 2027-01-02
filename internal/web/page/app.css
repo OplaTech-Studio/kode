@@ -1233,8 +1233,8 @@ details.steps { min-width: 0; }
 details.steps summary {
   list-style: none;
   min-height: 44px;
-  margin: -11px 0;
-  display: inline-flex;
+  margin: -11.5px 0;
+  display: flex;
   align-items: center;
   gap: 8px;
   font-size: var(--t-past);
@@ -1967,7 +1967,7 @@ dialog.sheet-dialog {
   max-width: 100%;
   margin: auto auto var(--covered, calc(100dvh - var(--high, 100dvh)));
   border-radius: 26px 26px 0 0;
-  max-height: calc(var(--high, 100dvh) * 0.86);
+  max-height: calc(var(--high, 100dvh) * 0.9);
   overflow: hidden;
   box-shadow: var(--shadow-sheet);
   opacity: 0;
@@ -2022,6 +2022,8 @@ dialog.sheet-dialog[open]::backdrop { background: var(--scrim-open); }
 }
 .sheet-grab-bar { width: 36px; height: 4px; border-radius: 2px; background: var(--line-strong); }
 .sheet-body {
+  flex: 1;
+  min-height: 0;
   padding: 14px 20px calc(env(safe-area-inset-bottom) + 22px);
   overflow-y: auto;
   overscroll-behavior: contain;

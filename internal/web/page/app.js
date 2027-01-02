@@ -1,8 +1,8 @@
 import { $, el, endTip, icon, initSheetGestures, makeAxo, placeTip, setupEdgeSwipe, stopClock, tip, wide } from './ui.js'
-import { ask, kept, onSignedOut, onSlow } from './api.js'
+import { ask, forget, kept, onSignedOut, onSlow } from './api.js'
 import { openDoor } from './door.js'
 import { openDevices } from './devices.js'
-import { drawList, openNew } from './list.js'
+import { clearList, drawList, openNew } from './list.js'
 import { onLost, openMore, show, take, talkOf, told, unheard } from './chat.js'
 import { newKey } from './send.js'
 import { invite, settled, startWorker } from './notify.js'
@@ -106,7 +106,7 @@ function listen(patience = 5000) {
     drawList(rows, open, team, machine)
     told(here())
     settled(rows)
-    if (!open && !team && wide.matches && rows.length && !location.hash) location.replace('#chat/' + rows[0].id)
+    if (!open && !team && wide.matches && rows.length && !location.hash) location.replace('#chat/' + encodeURIComponent(rows[0].id))
   })
 }
 
@@ -129,7 +129,7 @@ function scanned() {
   const link = /^#([A-Za-z0-9-]{8,9})(?:\/([\w-]+))?$/.exec(location.hash)
   if (!link) return ''
   history.replaceState(null, '', location.pathname)
-  if (link[2] && inside) location.replace('#chat/' + link[2])
+  if (link[2] && inside) location.replace('#chat/' + encodeURIComponent(link[2]))
   else wanted = link[2] || ''
   return link[1].toUpperCase().replace(/-/g, '')
 }
@@ -148,7 +148,8 @@ function route() {
   if (!came) history.replaceState({ place }, '')
   if (renew()) return
   const [view, id] = location.hash.slice(1).split('/')
-  const now = view === 'chat' && id ? decodeURIComponent(id) : null, nowTeam = view === 'team' && id ? decodeURIComponent(id) : null
+  const decodeId = raw => { try { return decodeURIComponent(raw) } catch { return null } }
+  const now = view === 'chat' && id ? decodeId(id) : null, nowTeam = view === 'team' && id ? decodeId(id) : null
   $('#app').dataset.view = nowTeam ? 'team' : now ? 'chat' : 'list'
   $('#list').inert = !wide.matches && !!(now || nowTeam)
   $('#chat').inert = !now
@@ -168,7 +169,7 @@ function route() {
 
 function enter() {
   inside = true
-  if (wanted) history.replaceState(null, '', '#chat/' + wanted)
+  if (wanted) history.replaceState(null, '', '#chat/' + encodeURIComponent(wanted))
   wanted = ''
   $('#app').hidden = false
   route()
@@ -184,11 +185,17 @@ function welcome() {
 function leave(why) {
   inside = false
   rows = null
+  open = null
+  team = null
   events?.close()
   events = null
   awaited = false
   clearTimeout(silent)
   if ($('#sheet').open) $('#sheet').close()
+  show(null)
+  showTeam(null)
+  clearList()
+  forget()
   start(why)
 }
 
@@ -265,5 +272,5 @@ addEventListener('online', () => {
   lost(false)
   listen()
 })
-startWorker(session => { location.hash = 'chat/' + session })
+startWorker(session => { location.hash = 'chat/' + encodeURIComponent(session) })
 start()

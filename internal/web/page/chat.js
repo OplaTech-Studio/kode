@@ -55,9 +55,11 @@ export function take(event, place) {
     t.said = null
   }
   if (event.asks) {
-    const gone = t.asks && t.asks.id !== event.asks.id && !answering.has(t.asks.id) && t.asks, mine = gone ? byThisPage(gone.id) : null
+    const prev = t.asks
+    const gone = prev && prev.id !== event.asks.id && !answering.has(prev.id) && prev, mine = gone ? byThisPage(gone.id) : null
+    if (prev && prev.id !== event.asks.id && $('#sheet')?.open && $('#sheet').dataset.forQuestion === prev.id) $('#sheet').close()
     if (gone && !mine && t === open) answeredElsewhere()
-    if (t.asks && answering.has(t.asks.id)) t.answered = true
+    if (prev && answering.has(prev.id)) t.answered = true
     t.asks = event.asks.id ? event.asks : null
     syncQuestion(t.id, t.asks)
     t.over = !t.asks && !mine
@@ -370,7 +372,7 @@ function readAloud(t, first) {
   const all = t.entries.length, whole = Math.max(0, all - (t.status.inTurn ? 1 : 0)), from = t.aloud
   t.aloud = from <= all ? Math.max(from, whole) : whole
   if (first || !from || from >= whole) return
-  const news = [...$('#talk').children].filter(c => c.at >= from && c.at < whole && /^(text|note|shown|fail)$/.test(c.kind)).map(c => c.innerText.trim())
+  const news = [...$('#talk').children].filter(c => c.at >= from && c.at < whole && /^(text|note|shown|fail)$/.test(c.kind)).map(c => (c.kind === 'text' ? c.querySelector('.it') : c)?.innerText.trim()).filter(Boolean)
   if (news.length) $('#aloud').textContent = news.join('\n').slice(0, 4000)
 }
 
@@ -671,6 +673,7 @@ function dock() {
     existing?.remove()
     $('#talk').classList.add('has-ask')
     $('#talk').insertBefore(view, $('#tail'))
+    $('#dock').replaceChildren()
     $('#dock').hidden = true
     view.arrived()
     if (end) box().scrollTop = box().scrollHeight
@@ -941,7 +944,7 @@ async function post(t, m) {
     if (localStorage.getItem(draft) === m.say) localStorage.removeItem(draft)
     if (session && session !== t.id) {
       talkOf(session).mine.push({ ...m, at: 0 })
-      if (t === open) location.hash = 'chat/' + session
+      if (t === open) location.hash = 'chat/' + encodeURIComponent(session)
     }
   } catch (problem) {
     if (problem.code === 'lost' && !m.off && t === open) await heardAnew()

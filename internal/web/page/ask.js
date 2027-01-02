@@ -180,10 +180,14 @@ function openDeclineSheet(session, q, noOpt, send, kept, keep) {
     el('p', { class: 'sheet-sub', text: isDelete ? 'The action will not run. Leave a short note if kode should try another way.' : 'Nothing will change. Leave a note if kode should try another way.' }),
     input, wrong,
     el('div', { class: 'action-pair', 'data-equal': 'true' }, cancelBtn, sendBtn))
+  d.dataset.forQuestion = q.id
   const body = $('#sheet-body')
   body.classList.add('early')
   setTimeout(() => body.classList.remove('early'), settle)
   requestAnimationFrame(() => input.focus({ preventScroll: true }))
+  const reveal = () => { if (d.open) setTimeout(() => input.scrollIntoView({ block: 'center' }), 50) }
+  visualViewport?.addEventListener('resize', reveal)
+  d.addEventListener('close', () => { delete d.dataset.forQuestion; visualViewport?.removeEventListener('resize', reveal) }, { once: true })
 }
 
 // compactHomeFallback renders a Direction B Focus Stage card when a session is waiting but its

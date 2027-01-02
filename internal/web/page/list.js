@@ -32,6 +32,17 @@ export function syncQuestion(sessionId, q) {
   if (lastArgs && pinnedId === sessionId) renderStage(...lastArgs, null)
 }
 
+export function clearList() {
+  qCache.clear()
+  known.clear()
+  teams.clear()
+  pinnedId = null
+  lastStageKey = ''
+  lastArgs = null
+  $('#focus-stage')?.replaceChildren()
+  $('#rows')?.replaceChildren()
+}
+
 async function fetchQuestion(row) {
   const key = row.asksId || row.now || 'open'
   const cached = qCache.get(row.id)
@@ -74,6 +85,8 @@ function renderStage(rows, open, team, machine, transitionOpts) {
   const stage = $('#focus-stage')
   if (!stage) return
   const waiting = rows.filter(canStage)
+  const openQ = $('#sheet')?.open && $('#sheet').dataset.forQuestion
+  if (openQ && !waiting.some(r => qCache.get(r.id)?.q?.id === openQ) && !rows.some(r => r.id === open && r.state === 'asks')) $('#sheet').close()
   if (!waiting.some(r => r.id === pinnedId)) pinnedId = waiting[0]?.id || null
   const top = waiting.find(r => r.id === pinnedId) || null
   const cached = top ? qCache.get(top.id)?.q : null
@@ -382,7 +395,7 @@ export async function openNew() {
       localStorage.removeItem('draft:new-mode')
       localStorage.removeItem('starting')
       if (d.open) d.close()
-      location.hash = 'chat/' + session
+      location.hash = 'chat/' + encodeURIComponent(session)
     } catch (problem) {
       wrong.textContent = problem.code === 'lost' && navigator.onLine ? 'kode did not answer, so this may have begun already. Tap Start again: it begins once.' : problem.message
     }

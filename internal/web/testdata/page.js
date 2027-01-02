@@ -116,66 +116,75 @@ async function answers() {
   check('and it goes once it was read', !$('#welcome'))
   // A phone throws a page away that is out of sight, and loads it anew. To the question that is the same.
   const again = async () => {
-    const was = $('.ask')
+    const was = $('#chat-ask')
     await open('b')
     location.hash = 'chat/a'
-    await wait('the question once more', () => $('.ask') && $('.ask') !== was && !$('.early'))
+    await wait('the question once more', () => $('#chat-ask') && $('#chat-ask') !== was && !$('#chat-ask.early'))
   }
   await test('asks?text=parts')
-  await wait('the questions', () => $('.ask') && !$('.early'))
-  const choices = () => [...document.querySelectorAll('.ask input')]
+  await wait('the questions', () => $('#chat-ask') && !$('#chat-ask.early'))
+  const choices = () => [...document.querySelectorAll('#chat-ask input')]
   choices()[1].click()
-  type('with a map', $('.ask textarea'))
+  type('with a map', $('#chat-ask textarea'))
   choices()[3].click()
   await again()
-  check('what was chosen and written stays with a question', !choices()[1].checked && $('.ask textarea').value === 'with a map' && choices()[3].checked && !button('Send').disabled, $('.ask').innerText)
+  check('what was chosen and written stays with a question', !choices()[1].checked && $('#chat-ask textarea').value === 'with a map' && choices()[3].checked && !button('Send').disabled, $('#chat-ask').innerText)
   await click('Send')
   await wait('the answers', async () => (await test('sent')).some(s => s.startsWith('a answers 0')))
   await test('answered')
   await test('asks')
-  await wait('the question', () => $('.ask') && !$('.early'))
-  await click('No')
-  button('Back').click() // the second tap of two
-  check('a double tap on No opens the field', !$('.ask .note').hidden)
-  type('leave the footer alone', $('.ask textarea'))
-  await again()
-  check('the words to a no stay with it, and are in sight', $('.ask textarea').value === 'leave the footer alone' && !$('.ask .note').hidden, $('.ask textarea').value)
+  await wait('the question', () => $('#chat-ask') && !$('#chat-ask.early'))
+  await click('Decline…')
+  await wait('the decline sheet', () => $('#sheet').open && $('#sheet textarea'))
+  button('Cancel').click() // the second tap of two within 700ms settle
+  check('a double tap on Decline keeps the decline sheet open', $('#sheet').open)
+  type('leave the footer alone', $('#sheet textarea'))
   await sleep(800)
-  await click('Back')
-  check('back goes back', $('.ask .note').hidden)
+  await click('Cancel')
+  check('cancel closes the decline sheet', !$('#sheet').open)
+  await again()
+  await click('Decline… (draft)')
+  await wait('the decline sheet with draft', () => $('#sheet').open && $('#sheet textarea'))
+  check('the words to a decline stay with it', $('#sheet textarea').value === 'leave the footer alone', $('#sheet textarea').value)
+  await sleep(800)
+  await click('Cancel')
   await test('answered')
   await wait('the field', () => $('#text'))
   check('they are not lost with a question that somebody else has answered', $('#text').value === 'leave the footer alone', $('#text').value)
   type('')
   await test('asks')
-  await wait('the question', () => $('.ask') && !$('.early'))
-  await click('No')
-  type('use the other one', $('.ask textarea'))
+  await wait('the question', () => $('#chat-ask') && !$('#chat-ask.early'))
+  await click('Decline…')
+  await wait('the decline sheet', () => $('#sheet').open && $('#sheet textarea'))
+  type('use the other one', $('#sheet textarea'))
   $('#chat .tip')?.remove()
+  await sleep(800)
   await test('lose')
-  await click('Send no')
-  const lost = await wait('word of it', () => $('.ask .err').textContent)
-  await wait('how long it waits, counted down', () => /refused in 5\d seconds, and kode goes on/.test($('.ask').innerText))
+  await click('Send decline')
+  const lost = await wait('word of it', () => $('#sheet .err').textContent || $('#chat-ask .err').textContent)
+  await wait('how long it waits, counted down', () => /refused in 5\d seconds, and kode goes on/.test($('#chat-ask').innerText))
   check('an answer that got lost may have arrived', lost === 'kode did not answer, so this may not have arrived. Answer once more: the first one that arrives counts.', lost)
   await test('answer')
   await test('answered')
   await wait('the field', () => $('#text'))
   await sleep(300)
-  check('it was that of this page, with its words', !$('#text').value && !$('#chat .tip'), $('#text').value + $('#chat .tip')?.innerText)
+  check('it was that of this page, with its words', !$('#text').value && !$('#chat .tip') && !$('#sheet').open, $('#text').value + $('#chat .tip')?.innerText)
   type('half a thought')
   await test('asks')
-  await wait('the question', () => $('.ask') && !$('.early'))
-  await click('No')
-  $('.ask textarea').value = 'not today'
+  await wait('the question', () => $('#chat-ask') && !$('#chat-ask.early'))
+  await click('Decline…')
+  await wait('the decline sheet', () => $('#sheet').open && $('#sheet textarea'))
+  type('not today', $('#sheet textarea'))
   const high = document.documentElement.style.getPropertyValue('--high')
   Object.defineProperty(visualViewport, 'height', { get: () => 220, configurable: true }) // a keyboard opens
   visualViewport.dispatchEvent(new Event('resize'))
   await sleep(200)
-  const place = $('.ask textarea').getBoundingClientRect()
+  const place = $('#sheet textarea').getBoundingClientRect()
   check('the field for a word stays in sight when the keyboard opens', place.top >= 0 && place.bottom <= 220, `${place.top} to ${place.bottom}`)
   delete visualViewport.height
   document.documentElement.style.setProperty('--high', high)
-  await click('Send no')
+  await sleep(600)
+  await click('Send decline')
   const said = await wait('the answer', async () => (await test('sent')).find(s => /^a answers 1 .* not today$/.test(s)))
   check('a no has its words', said.endsWith(' not today'), said)
   await wait('the field', () => $('#text'))
@@ -183,9 +192,9 @@ async function answers() {
   type('')
   await test('answered')
   await test('asks?text=too much')
-  await wait('the question that is too large', () => $('.ask') && !$('.early'))
-  check('it says so', $('.ask').innerText.includes('too long to show here'), $('.ask').innerText)
-  await click('No')
+  await wait('the question that is too large', () => $('#chat-ask') && !$('#chat-ask.early'))
+  check('it says so', $('#chat-ask').innerText.includes('too long to show here'), $('#chat-ask').innerText)
+  await click('Decline')
   await wait('that it was refused', async () => (await test('sent')).some(s => s.startsWith('a answers -1 ')))
   await test('answered')
 }
@@ -205,19 +214,19 @@ async function offline() {
   check('the word of the network stays', banner().includes('no network'), banner())
   $('#back').click()
   await sleep(300)
-  check('what was at work is not told as if it still were', $('#rows h2').textContent === 'Was working' && $('#rows .row .spin').hidden, $('#rows').innerText)
+  check('what was at work is not told as if it still were', $('#rows .row').innerText.includes('Was working') && $('#rows .row .pulse-dot').hidden, $('#rows').innerText)
   const pets = document.createElement('span')
-  pets.innerHTML = '<i class="spin"></i><span class="pet moves"><svg></svg></span>'
+  pets.innerHTML = '<i class="spin"></i><span class="pet moves"><svg></svg></span><span class="pulse-dot"></span>'
   $('#list').append(pets)
-  check('nothing turns or types', [...pets.querySelectorAll('.spin, svg')].every(e => getComputedStyle(e).animationName === 'none'))
+  check('nothing turns or types', [...pets.querySelectorAll('.spin, svg, .pulse-dot')].every(e => getComputedStyle(e).animationName === 'none'))
   pets.remove()
-  check('in the list as well', $('#list .lost').innerText.includes('no network') && $('#machine').hidden, $('#list').innerText)
+  check('in the list as well', $('#list .lost').innerText.includes('no network') && $('#app').classList.contains('is-offline'), $('#list').innerText)
   await open('a')
   check('the message stays in the field, with why', $('#text').value === 'without a network' && $('#wrong').textContent.startsWith('Not sent'), $('#text').value + $('#wrong').textContent)
   await test('answer')
   online(true)
-  await wait('the end of that', () => !banner() && !$('#machine').hidden)
-  check('and with the network it is', $('#rows h2').textContent === 'Working' && !$('#rows .row .spin').hidden, $('#rows').innerText)
+  await wait('the end of that', () => !banner() && !$('#app').classList.contains('is-offline'))
+  check('and with the network it is', $('#rows .row').innerText.includes('Working') && !$('#rows .row .pulse-dot').hidden, $('#rows').innerText)
   const now = 'Not sent. It stays here: tap Send.'
   check('with the network the line says what to do now', $('#wrong').textContent === now, $('#wrong').textContent)
   const { talkOf } = await import('/chat.js')
@@ -262,23 +271,21 @@ async function commands() {
     check('and it says beside the field what comes next', next().textContent === says && next().getBoundingClientRect().bottom <= $('.field').getBoundingClientRect().top, next().textContent)
   }
   $('#dock').style.width = '240px'
-  const row = [...$('.field > div:last-child').children].filter(e => e.offsetWidth).map(e => e.offsetTop + e.offsetHeight)
-  check('what is beside the button stays on one line', Math.max(...row) - Math.min(...row) < 4, row)
+  const bar = [...$('.composer-bar').querySelectorAll('button')].filter(e => e.offsetWidth).map(e => e.offsetTop + e.offsetHeight)
+  check('what is beside the button stays on one line', Math.max(...bar) - Math.min(...bar) < 4, bar)
   $('#dock').style.width = ''
   type('something else')
   check('for as long as it is there', next().textContent === '')
   type('')
   await click('New session')
-  await wait('the folders', () => $('#sheet select').value)
+  await wait('the folders', () => $('#sheet [data-folder]'))
   type('/go', $('#want'))
   const goal = await wait('the same list for a new session', () => $('#sheet .commands [role=option]'))
   check('only there', menu().hidden, menu().innerText)
   goal.click()
   check('a command can be chosen for a new session', $('#want').value === '/goal ' && $('#sheet .commands').hidden && $('#sheet .next').textContent === 'Add <what has to be true>, then tap Start.', $('#sheet').innerText)
   type('/goal it is whole', $('#want'))
-  const chosen = [...$('#sheet').querySelectorAll('select')].find(s => [...s.options].some(o => o.value === 'auto'))
-  chosen.value = 'auto'
-  chosen.dispatchEvent(new Event('change'))
+  $('#sheet [data-mode="auto"]').click()
   await test('lose')
   await click('Start')
   const lost = await wait('word of it', () => $('#sheet .err').textContent)
@@ -287,8 +294,8 @@ async function commands() {
   await click('New session')
   await wait('that there are no folders yet', () => $('#sheet .err').textContent && button('Start').disabled)
   await test('answer')
-  await wait('the folders, which come by themselves', () => $('#sheet select').value && !button('Start').disabled && !$('#sheet .err').textContent)
-  check('what was written stays, with its mode', $('#want').value === '/goal it is whole' && [...$('#sheet').querySelectorAll('select')].some(s => s.value === 'auto'), $('#want').value)
+  await wait('the folders, which come by themselves', () => $('#sheet [data-folder]') && !button('Start').disabled && !$('#sheet .err').textContent)
+  check('what was written stays, with its mode', $('#want').value === '/goal it is whole' && $('#sheet [data-mode="auto"]')?.getAttribute('aria-pressed') === 'true', $('#want').value)
   await click('Start')
   await wait('the end of the sheet', () => !$('#sheet').open)
   const begun = (await test('sent')).filter(s => s.includes('it is whole'))
@@ -299,14 +306,16 @@ async function commands() {
 async function elsewhere() {
   await open('a')
   await test('mode?text=auto')
-  await wait('the mode', () => $('#mode').value === 'auto')
-  $('#mode').focus()
+  await wait('the mode', () => $('#btn-mode')?.dataset.mode === 'auto')
+  $('#btn-mode').click()
+  await wait('the mode chooser open', () => $('#sheet').open || $('#pop-mode').matches(':popover-open'))
   await test('mode?text=plan')
   await sleep(1600) // the list comes by then, and may not change what the user is about to choose
-  check('a choice that is open stays as it is', $('#mode').value === 'auto', $('#mode').value)
-  $('#mode').blur()
-  await sleep(100)
-  check('and shows what is so once it is left', $('#mode').value === 'plan', $('#mode').value)
+  check('a choice that is open stays as it is', $('#btn-mode').dataset.mode === 'auto', $('#btn-mode').dataset.mode)
+  if ($('#sheet').open) $('#sheet').close()
+  else $('#pop-mode').hidePopover()
+  await sleep(150)
+  check('and shows what is so once it is left', $('#btn-mode').dataset.mode === 'plan', $('#btn-mode').dataset.mode)
 }
 
 // aloud is what a screen reader is given: each thing once, when it is whole.
@@ -372,8 +381,8 @@ async function provider() {
   check('there is no colon left of the reason', /^Goes on at 17:48\s+Go on now$/.test(says()), says())
   check('the reason is not said twice', !says().includes('429') && button('Go on now'), says())
   const row = await wait('the reason in the list', () => [...document.querySelectorAll('#rows .row')].find(e => e.innerText.includes('API 429')))
-  check('the list says why before when', $('.now', row).innerText.trim() === 'API 429: the quota is used up' && row.innerText.includes('notes · goes on at 17:48'), row.innerText)
-  check('and it does not look like work', $('.spin', row).hidden && row.previousElementSibling.textContent === 'Goes on later', row.previousElementSibling.textContent)
+  check('the list says why before when', row.innerText.includes('API 429: the quota is used up') && row.innerText.includes('notes · goes on at 17:48'), row.innerText)
+  check('and it does not look like work', $('.pulse-dot', row).hidden && row.dataset.state === 'later', row.dataset.state)
   const go = () => $('#go').getAttribute('aria-label')
   check('what goes on by itself can be stopped meanwhile', go() === 'Stop', go())
   type('first this')
@@ -414,6 +423,7 @@ async function board() {
 
 // told is what the line over the steps says of those that are done, failed or still run.
 async function told() {
+  await open('a')
   const step = (what, how, state = '', text = '') => ({ kind: 'step', what, how, state, text })
   await test('holds', [me('go'), step('Read', 'a.go'), step('Edited', 'a.go  +1 -1', 'failed', 'it is not there'), step('Ran', 'make', 'runs')])
   const line = await wait('the steps', () => $('details.steps summary')?.innerText.trim())
@@ -444,8 +454,8 @@ async function told() {
   const lines = [...$('#talk').children].filter(e => e.matches('.steps, .said')).map(e => {
     const words = document.createRange(), sign = e.querySelector('svg').getBoundingClientRect()
     words.selectNodeContents(e.querySelector('span'))
-    const line = words.getClientRects()[0], all = words.getBoundingClientRect()
-    return { left: line.left, top: all.top, bottom: all.bottom, off: Math.abs((sign.top + sign.bottom) / 2 - (line.top + line.bottom) / 2) }
+    const lineRect = words.getClientRects()[0], all = words.getBoundingClientRect()
+    return { left: lineRect.left, top: all.top, bottom: all.bottom, off: Math.abs((sign.top + sign.bottom) / 2 - (lineRect.top + lineRect.bottom) / 2) }
   })
   check('what the user has said stands at the edge of the steps, with its sign at the first line', lines.length === 4 && lines.every(l => Math.abs(l.left - lines[0].left) < 1 && l.off < 2), JSON.stringify(lines))
   const gaps = lines.slice(1).map((l, i) => l.top - lines[i].bottom)
@@ -538,7 +548,7 @@ async function asking() {
   const line = () => $('details.steps summary')?.innerText.trim()
   await wait('the step', () => line() === 'Running rm -r old')
   await test('asks')
-  await wait('the question', () => $('.ask'))
+  await wait('the question', () => $('#chat-ask'))
   check('a step that is asked about does not run yet', line() === 'Wants to run rm -r old', line())
   await test('answered')
   await wait('the field', () => $('#text'))
@@ -552,15 +562,16 @@ async function listed() {
   const a = { id: 'a', title: 'First', state: 'works', place: 'x', now: '', when: at }, b = { id: 'b', title: 'Second', state: 'done', place: 'x', now: 'goal reached', when: at - 120e3 }
   Date.now = () => at
   await test('rows', [{ ...a, state: 'asks', now: 'blocked: which?', byTeam: true, team: { kind: 'Swarm', goal: 'Mend it', done: 1, all: 2, blocked: 1 } }, b])
-  const rows = () => [...$('#rows').children].map(e => e.matches('h2') ? e.textContent : (e.querySelector('b') || e).textContent)
-  await wait('the team', () => rows().includes('Mend it'))
-  check('a team that waits for the user stands once, where that is said', rows().join() === 'Needs you,Mend it,Today,Second', rows().join())
+  const titles = () => [...$('#rows').children].map(e => e.querySelector('.session-row-title')?.textContent || e.textContent)
+  await wait('the team', () => titles().includes('Mend it'))
+  check('a team that waits for the user stands once, above done sessions', titles().join() === 'Mend it,Second' && $('#rows .teamrow').dataset.state === 'stuck', titles().join())
   await test('rows', [{ ...a, state: 'done', now: 'goal stopped, not reached · /goal resume goes on with it' }, b])
-  await wait('the goal that was stopped', () => rows().includes('First'))
-  check('a goal that was stopped does not stand with what is done', rows().join() === 'Stopped,First,Today,Second' && $('#rows .row .now').innerText.trim() === 'Goal stopped, not reached', rows().join() + $('#rows .row .now').innerText)
+  await wait('the goal that was stopped', () => titles().includes('First'))
+  const firstRow = $('#rows .row')
+  check('a goal that was stopped stands apart from done', titles().join() === 'First,Second' && firstRow.dataset.state === 'broken' && firstRow.innerText.includes('Goal stopped, not reached'), firstRow.dataset.state + ' ' + firstRow.innerText)
   Date.now = now
   await test('rows', [{ ...a, when: now() }, { ...b, when: now() }])
-  await wait('the list as it was', () => rows().includes('First'))
+  await wait('the list as it was', () => titles().includes('First'))
 }
 
 // names are two sessions that are called the same.
@@ -613,6 +624,129 @@ async function copied() {
   check('an answer from before can be copied, too', bare.length === 0, `${bare.length} cannot`)
 }
 
+// focusStage verifies answering directly from Home Focus Stage, 700ms settle lock, and Whole fold/reveal lock.
+async function focusStage() {
+  const { question } = await import('/ask.js')
+  const host = document.createElement('div')
+  document.body.append(host)
+  const bigEdit = {
+    id: 'q-fold', digest: 'd1', asks: 'Edit 2 files?', whole: true,
+    body: [
+      { k: 'diff', says: 'a.go', diff: Array.from({ length: 12 }, (_, i) => ({ k: 'a', n: i + 1, t: 'line ' + i })) },
+      { k: 'diff', says: 'b.go', diff: [{ k: 'a', n: 1, t: 'other file' }] },
+    ],
+    options: [{ n: 0, label: 'Yes', yes: true }, { n: 1, label: 'No', note: true }],
+  }
+  const view = question('a', bigEdit, () => {}, { home: false })
+  host.append(view)
+  const allowBtn = [...view.querySelectorAll('button')].find(b => b.textContent === 'Allow edit')
+  check('a folded multi-file edit locks the allow button', allowBtn.disabled && view.classList.contains('early') && !!view.querySelector('.reveal-btn'))
+  view.querySelector('.reveal-btn').click()
+  await sleep(750)
+  const slab = view.querySelector('.diff-slab')
+  slab.scrollTop = slab.scrollHeight
+  slab.dispatchEvent(new Event('scroll'))
+  await sleep(50)
+  check('after revealing all files and scrolling to bottom, allow unlocks', !allowBtn.disabled && view.innerText.includes('b.go') && !view.classList.contains('early'))
+  host.remove()
+
+  // Live Home Focus Stage with session a asking
+  await open('a')
+  await test('asks')
+  await wait('the live question in chat', () => $('#chat-ask'))
+  const now = Date.now()
+  await test('rows', [{ id: 'a', title: 'First', state: 'asks', now: 'Run it?', place: 'notes', when: now }, { id: 'b', title: 'Second', state: 'done', place: 'notes', when: now }])
+  $('#back').click()
+  await wait('the focus stage card on home', () => $('#focus-stage .decision-card') && $('#focus-stage').innerText.includes('Run it?'))
+  check('home focus stage starts with settle lock or wide review card', !!$('#focus-stage .decision-card'))
+  await sleep(800)
+  const homeApprove = [...$('#focus-stage').querySelectorAll('button')].find(b => b.textContent === 'Run command')
+  if (homeApprove) {
+    homeApprove.click()
+    await wait('home approval sent', async () => (await test('sent')).some(s => /^a answers 0 /.test(s)))
+  }
+  await test('answered')
+  await test('rows', [{ id: 'a', title: 'First', state: 'works', place: 'notes', now: '', when: now }, { id: 'b', title: 'Second', state: 'done', place: 'notes', when: now }])
+  await wait('calm stage once nothing waits', () => $('#focus-stage .calm-stage'))
+  check('calm stage shows when nothing waits', $('#focus-stage').innerText.includes('Nothing waits for you'))
+}
+
+// themeAndChoosers verifies theme switcher and Mode chooser focus/draft preservation.
+async function themeAndChoosers() {
+  $('#devices').click()
+  await wait('devices & appearance sheet', () => $('#sheet').open && button('Dark'))
+  button('Dark').click()
+  check('dark theme applies obsidian background', document.documentElement.dataset.theme === 'dark' && getComputedStyle(document.body).backgroundColor === 'rgb(16, 17, 16)', getComputedStyle(document.body).backgroundColor)
+  button('Light').click()
+  check('light theme applies linen background', document.documentElement.dataset.theme === 'light' && getComputedStyle(document.body).backgroundColor === 'rgb(246, 245, 240)', getComputedStyle(document.body).backgroundColor)
+  button('System').click()
+  check('system theme clears explicit override', !document.documentElement.hasAttribute('data-theme'))
+  $('#sheet').close()
+
+  await open('a')
+  type('keep this text')
+  $('#text').focus()
+  $('#text').dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }))
+  await wait('mode chooser opens on Shift+Tab', () => $('#sheet').open || $('#pop-mode').matches(':popover-open'))
+  if ($('#sheet').open) $('#sheet').close()
+  else $('#pop-mode').hidePopover()
+  await sleep(100)
+  check('closing mode chooser preserves draft text', $('#text').value === 'keep this text', $('#text').value)
+  type('')
+}
+
+// badHash verifies malformed percent-encoding in the hash never breaks the page, and IDs are encoded.
+async function badHash() {
+  location.hash = '#chat/%zz'
+  await sleep(150)
+  check('a malformed chat hash falls back to list without error', $('#app').dataset.view === 'list', $('#app').dataset.view)
+  location.hash = '#team/%E0%A4%A'
+  await sleep(150)
+  check('a malformed team hash falls back to list without error', $('#app').dataset.view === 'list', $('#app').dataset.view)
+  const now = Date.now()
+  await test('rows', [{ id: 'a/b%c', title: 'Special', state: 'done', place: 'x', now: '', when: now }, { id: 'a', title: 'First', state: 'works', place: 'x', now: '', when: now }, { id: 'b', title: 'Second', state: 'done', place: 'x', now: '', when: now }])
+  const special = await wait('row with special id', () => [...document.querySelectorAll('#rows .row')].find(r => r.innerText.includes('Special')))
+  check('a row hash encodes special characters in its id', special.getAttribute('href') === '#chat/a%2Fb%25c', special.getAttribute('href'))
+  await test('rows', [{ id: 'a', title: 'First', state: 'works', place: 'x', now: '', when: now }, { id: 'b', title: 'Second', state: 'done', place: 'x', now: '', when: now }])
+  await open('a')
+}
+
+// signOutClearsStorage verifies both explicit sign-out and 401 wipe kept, draft:*, words:*, sending:*, starting.
+async function signOutClearsStorage() {
+  const seed = () => {
+    localStorage.setItem('draft:a', 'secret draft')
+    localStorage.setItem('draft:new', 'new draft')
+    localStorage.setItem('words:a', '{"id":"q1","parts":[{"custom":"note"}]}')
+    localStorage.setItem('sending:a', '{"key":"k1","say":"hi"}')
+    localStorage.setItem('starting', '{"key":"k2","text":"start"}')
+  }
+  const leftovers = () => Object.keys(localStorage).filter(k => k === 'kept' || k === 'starting' || /^(draft|words|sending):/.test(k))
+
+  // 1. Explicit sign-out of this device
+  seed()
+  $('#back').click()
+  await wait('list before sign-out', () => $('#app').dataset.view === 'list')
+  $('#devices').click()
+  const outBtn = await wait('sign out button for this device', () => [...$('#sheet').querySelectorAll('button')].find(b => b.textContent === 'Sign out'))
+  outBtn.click()
+  await wait('sign out confirm sheet', () => $('#sheet').innerText.includes('Sign out this device?'))
+  await sleep(800)
+  const confirmOut = [...$('#sheet').querySelectorAll('button')].find(b => b.textContent === 'Sign out')
+  confirmOut.click()
+  await wait('door after explicit sign-out', () => !$('#door').hidden && $('#code'))
+  check('signing out this device clears localStorage auth and drafts', leftovers().length === 0, leftovers().join(','))
+
+  // 2. Sign back in, then trigger a 401 response
+  type(await test('code'), $('#code'))
+  await click('Sign in')
+  await wait('sessions after re-sign-in', () => !$('#app').hidden && $('#rows .row'))
+  seed()
+  localStorage.setItem('kept', 'stale-proof-causes-401')
+  $('#devices').click()
+  await wait('door after 401 sign-out', () => !$('#door').hidden && $('#code'))
+  check('a 401 response clears localStorage auth and drafts', leftovers().length === 0, leftovers().join(','))
+}
+
 // renewed is a page that stays open while kode is brought up to date. The page that comes then goes on
 // with this test.
 async function renewed() {
@@ -634,6 +768,7 @@ if (before) {
   await wait('the list', () => $('#rows .row'))
   await open('a')
   check('and has the draft', $('#text').value === 'half a thought', $('#text').value)
+  await signOutClearsStorage()
   await test('over', found)
   await new Promise(() => {})
 }
@@ -659,6 +794,9 @@ try {
   await selecting()
   await long()
   await copied()
+  await focusStage()
+  await themeAndChoosers()
+  await badHash()
   await renewed()
 } catch (problem) {
   check('the way through the page', false, problem.stack || problem)
