@@ -904,3 +904,42 @@ func TestADefaultChosenDuringATurnHolds(t *testing.T) {
 		t.Errorf("the session has forgotten it: %+v", row)
 	}
 }
+
+func TestConcurrentBackupTogglesPreserveBothModels(t *testing.T) {
+	t.Parallel()
+	const cfgText = userConfig + `    - model: gpt-5-mini
+      context_window: 200000
+`
+	home := t.TempDir()
+	path := filepath.Join(home, "config.yaml")
+	if err := os.WriteFile(path, []byte(cfgText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	openSession := func(ans modelAnswer) *modelEnv {
+		cfg, err := config.Load(config.WithGlobalConfigPath(path), config.WithEnvLookup(func(string) (string, bool) { return "", false }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		models, err := llm.NewRouter(map[string]llm.Client{"default": &nopClient{}}, cfg.Models)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dlg := &scriptDialogs{models: []modelAnswer{ans}}
+		opts := slash.Options{Models: models, Config: cfg, Workspace: config.WorkspacePaths{HomeDir: home, UserHomeDir: home}, Picker: dlg}
+		return &modelEnv{home: home, path: path, models: models, router: slash.NewRouter(opts), dlg: dlg}
+	}
+	// Both sessions load config.yaml before either toggles a backup.
+	s1 := openSession(modelAnswer{row: five, key: 'b'})
+	s2 := openSession(modelAnswer{row: "default/gpt-5-mini", key: 'b'})
+
+	s1.run(t, "/model")
+	s2.run(t, "/model")
+
+	got := s2.saved(t).Main.Fallbacks
+	if !slices.Equal(got, []string{"gpt-5", "gpt-5-mini"}) {
+		t.Fatalf("saved fallbacks = %v, want [gpt-5 gpt-5-mini]", got)
+	}
+	if mem := s2.models.ModelsSnapshot().Main.Fallbacks; !slices.Equal(mem, []string{"gpt-5", "gpt-5-mini"}) {
+		t.Fatalf("session 2 fallbacks = %v, want [gpt-5 gpt-5-mini]", mem)
+	}
+}

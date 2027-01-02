@@ -1,11 +1,13 @@
 package config_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -113,13 +115,16 @@ func TestRemoveModelChoice(t *testing.T) {
 	}
 }
 
-func TestSaveFallbacks(t *testing.T) {
+func TestToggleFallback(t *testing.T) {
 	t.Parallel()
 
 	path := writeConfig(t, modelsSrc)
 	extra := config.ModelSpec{Provider: "default", Model: "extra", ContextWindow: 5000}
-	if saved, err := config.SaveFallbacks(path, []string{"extra", "m2"}, extra); err != nil || !saved {
-		t.Fatalf("SaveFallbacks = %v, %v", saved, err)
+	if names, saved, err := config.ToggleFallback(path, extra, true); err != nil || !saved || !slices.Equal(names, []string{"extra"}) {
+		t.Fatalf("ToggleFallback(extra) = %v, %v, %v", names, saved, err)
+	}
+	if names, saved, err := config.ToggleFallback(path, config.ModelSpec{Model: "m2"}, true); err != nil || !saved || !slices.Equal(names, []string{"extra", "m2"}) {
+		t.Fatalf("ToggleFallback(m2) = %v, %v, %v", names, saved, err)
 	}
 	models := loadModels(t, path)
 	if _, listed := models.FindChoice("extra"); !listed || !slices.Equal(models.Main.Fallbacks, []string{"extra", "m2"}) {
@@ -132,8 +137,8 @@ func TestSaveFallbacks(t *testing.T) {
 	if got := loadModels(t, path).Main.Fallbacks; !slices.Equal(got, []string{"m2"}) {
 		t.Errorf("fallbacks = %v", got)
 	}
-	if _, err := config.SaveFallbacks(path, nil, config.ModelSpec{Model: "m2"}); err != nil {
-		t.Fatal(err)
+	if names, saved, err := config.ToggleFallback(path, config.ModelSpec{Model: "m2"}, false); err != nil || !saved || len(names) != 0 {
+		t.Fatalf("ToggleFallback(remove m2) = %v, %v, %v", names, saved, err)
 	}
 	raw, _ := os.ReadFile(path)
 	if strings.Contains(string(raw), "fallbacks") {
@@ -591,4 +596,101 @@ remote:
 			t.Fatal("SavePlainSetting succeeded despite invalid remote.url in YAML")
 		}
 	})
+}
+
+func TestEditConfigRootWaitsForLockFile(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	unlock, err := config.LockFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		saved bool
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		saved, err := config.SaveModelChoice(path, config.ModelSpec{Model: "m3", ContextWindow: 32000})
+		done <- result{saved, err}
+	}()
+	select {
+	case res := <-done:
+		unlock()
+		t.Fatalf("SaveModelChoice returned before LockFile was released: saved=%v err=%v", res.saved, res.err)
+	case <-time.After(60 * time.Millisecond):
+	}
+	if err := os.WriteFile(path, []byte(modelsSrc), 0o600); err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	unlock()
+	res := <-done
+	if !res.saved || res.err != nil {
+		t.Fatalf("SaveModelChoice = %v, %v, want true, nil", res.saved, res.err)
+	}
+	if _, ok := loadModels(t, path).FindChoice("m3"); !ok {
+		t.Fatal("m3 was not saved after waiting on LockFile")
+	}
+}
+
+func TestEditConfigRootSerializesSharedSymlink(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	dotfilesDir := filepath.Join(base, "dotfiles")
+	if err := os.MkdirAll(dotfilesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dotfilesDir, "kode.yaml")
+	if err := os.WriteFile(target, []byte(modelsSrc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	links := make([]string, 2)
+	for i := range links {
+		home := filepath.Join(base, fmt.Sprintf("home%d", i))
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		links[i] = filepath.Join(home, "config.yaml")
+		if err := os.Symlink(target, links[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const n = 10
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := range n {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, err := config.SaveModelChoice(links[i%2], config.ModelSpec{
+				Model:         fmt.Sprintf("m-shared-%d", i),
+				ContextWindow: 32000,
+			})
+			if err != nil {
+				errs <- err
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("SaveModelChoice: %v", err)
+	}
+	models := loadModels(t, target)
+	for i := range n {
+		name := fmt.Sprintf("m-shared-%d", i)
+		if _, ok := models.FindChoice(name); !ok {
+			t.Errorf("lost concurrent choice %s; got %d choices", name, len(models.Choices))
+		}
+	}
+	entries, err := os.ReadDir(dotfilesDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".lock") {
+			t.Errorf("unexpected lock file left in dotfiles dir: %s", e.Name())
+		}
+	}
 }

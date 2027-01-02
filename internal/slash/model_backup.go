@@ -24,9 +24,18 @@ func (r *Router) toggleBackup(snap config.ModelsConfig, m config.ModelSpec) (str
 	default:
 		names = append(names, m.Model)
 	}
-	_, note, err := r.saveConfig(func(path string) (bool, error) { return config.SaveFallbacks(path, names, m) })
+	var diskNames []string
+	saved, note, err := r.saveConfig(func(path string) (bool, error) {
+		var ok bool
+		var saveErr error
+		diskNames, ok, saveErr = config.ToggleFallback(path, m, at < 0)
+		return ok, saveErr
+	})
 	if err != nil {
 		return "", err
+	}
+	if saved {
+		names = diskNames
 	}
 	if !snap.Offers(m) {
 		r.setChoices(append(slices.Clone(snap.Choices), m))

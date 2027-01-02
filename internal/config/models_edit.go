@@ -1,8 +1,12 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -159,19 +163,47 @@ func RemoveModelChoice(path string, spec ModelSpec) (saved bool, err error) {
 	})
 }
 
-// SaveFallbacks makes names the fallbacks of models.main. spec, the one that is new
-// among them, joins models.choices when it is not there: only those can be one.
-func SaveFallbacks(path string, names []string, spec ModelSpec) (saved bool, err error) {
-	return editConfigFile(path, "setting models.main.fallbacks", func(models *yaml.Node, old Config) error {
-		if !old.Models.Offers(spec) {
-			seq, err := choicesSeq(models, path)
-			if err != nil {
-				return err
-			}
-			seq.Content = append(seq.Content, newModelNode(spec))
+// ToggleFallback adds spec to or removes it from models.main.fallbacks on the
+// list read under the config file lock, so concurrent sessions keep each
+// other's backups. When add is true, spec joins models.choices if not already
+// listed. It returns the saved fallback list when saved is true.
+func ToggleFallback(path string, spec ModelSpec, add bool) (names []string, saved bool, err error) {
+	if add {
+		if err := CheckModelName(spec.Model); err != nil {
+			return nil, false, err
 		}
-		return setFallbacks(models, path, names)
+	}
+	saved, err = editConfigFile(path, "setting models.main.fallbacks", func(models *yaml.Node, old Config) error {
+		cur := slices.Clone(old.Models.Main.Fallbacks)
+		if add {
+			if first, named := old.Models.Backup(spec.Model); named && !first.Same(spec) {
+				return fmt.Errorf("%s of %s is already listed before it", spec.Model, cmp.Or(first.Provider, DefaultProvider))
+			}
+			if !old.Models.Offers(spec) {
+				seq, err := choicesSeq(models, path)
+				if err != nil {
+					return err
+				}
+				seq.Content = append(seq.Content, newModelNode(spec))
+			}
+			if !slices.ContainsFunc(cur, func(n string) bool { return strings.EqualFold(strings.TrimSpace(n), spec.Model) }) {
+				cur = append(cur, spec.Model)
+			}
+		} else {
+			cur = slices.DeleteFunc(cur, func(n string) bool {
+				return strings.EqualFold(strings.TrimSpace(n), spec.Model)
+			})
+		}
+		if err := setFallbacks(models, path, cur); err != nil {
+			return err
+		}
+		names = cur
+		return nil
 	})
+	if err != nil || !saved {
+		return nil, saved, err
+	}
+	return names, true, nil
 }
 
 func setFallbacks(models *yaml.Node, path string, names []string) error {
@@ -237,18 +269,38 @@ func editConfigFile(path, what string, edit func(models *yaml.Node, old Config) 
 	}, nil)
 }
 
+func lockConfigTarget(path string) (target string, perm fs.FileMode, exists bool, unlock func(), err error) {
+	if _, err := os.Stat(filepath.Dir(path)); errors.Is(err, fs.ErrNotExist) {
+		return "", 0, false, func() {}, nil
+	}
+	unlockPath, err := LockFile(path)
+	if err != nil {
+		return "", 0, false, nil, err
+	}
+	target, perm, exists, err = resolveWriteTarget(path)
+	if err != nil || !exists {
+		unlockPath()
+		return "", 0, false, func() {}, err
+	}
+	unlockDir, err := lockDirBlocking(filepath.Dir(target))
+	if err != nil {
+		unlockPath()
+		return "", 0, false, nil, err
+	}
+	return target, perm, true, func() {
+		unlockDir()
+		unlockPath()
+	}, nil
+}
+
 // editConfigRoot is editConfigFile over the whole top-level mapping. A
 // non-nil beforeWrite runs once the edited file has passed the Load checks
 // and before it replaces the old one; the undo it returns runs when that
 // write fails, so a change to another file (~/.kode/.env) is put back. The lock
 // of config.yaml covers .env too.
 func editConfigRoot(path, what string, edit func(root *yaml.Node, old Config) error, beforeWrite func() (undo func() error, err error)) (bool, error) {
-	target, perm, exists, err := resolveWriteTarget(path)
+	target, perm, exists, unlock, err := lockConfigTarget(path)
 	if err != nil || !exists {
-		return false, err
-	}
-	unlock, err := LockFile(path)
-	if err != nil {
 		return false, err
 	}
 	defer unlock()

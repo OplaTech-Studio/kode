@@ -232,11 +232,15 @@ func (l *modelLists) use(spec config.ModelSpec) {
 	if l.dir == "" {
 		return
 	}
+	path := filepath.Join(l.dir, usedFile)
+	unlock, err := config.LockFile(path)
+	if err != nil {
+		return
+	}
+	defer unlock()
 	id := modelID(spec)
 	ids := append([]string{id}, slices.DeleteFunc(l.used(), func(old string) bool { return old == id })...)
-	if os.MkdirAll(l.dir, 0o700) == nil {
-		_ = config.AtomicWriteFile(filepath.Join(l.dir, usedFile), []byte(strings.Join(ids[:min(len(ids), 50)], "\n")+"\n"), 0o600)
-	}
+	_ = config.AtomicWriteFile(path, []byte(strings.Join(ids[:min(len(ids), 50)], "\n")+"\n"), 0o600)
 }
 
 // modelID tells a model from that of the same name at another provider.

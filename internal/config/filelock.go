@@ -29,6 +29,19 @@ func LockFile(path string) (unlock func(), err error) {
 	return func() { Unlock(f) }, nil
 }
 
+// lockDirBlocking takes an exclusive flock on dir, waiting until it is free.
+func lockDirBlocking(dir string) (func(), error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, fmt.Errorf("open directory %s: %w", dir, err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("lock directory %s: %w", dir, err)
+	}
+	return func() { Unlock(f) }, nil
+}
+
 // Unlock gives the flock on f back and closes f. Closing alone is not enough: a
 // process that kode starts at that moment has a copy of f until it runs its
 // program, and holds the lock as long.
