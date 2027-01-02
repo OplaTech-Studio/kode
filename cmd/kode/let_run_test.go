@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -123,7 +124,7 @@ func (r *refusingRig) allow(while func(), keys string) (slash.Result, error) {
 	r.see(r.t, "Shall kode run exactly this?")
 	while()
 	for {
-		r.press(r.t, keys)
+		go func() { _, _ = io.WriteString(r.in, keys) }() // once the question is answered nobody reads them
 		select {
 		case s := <-done:
 			return s.res, s.err
