@@ -40,7 +40,8 @@ func TestTheWaitForAProviderIsAllVisible(t *testing.T) {
 			{0, []string{"the provider has a fault (HTTP 500) · try 9 of 10 in 28s", "gives up in about 2 minutes", "esc to stop", "/model to choose another model"}},
 			{20 * time.Second, []string{"try 9 of 10 in 8s", "gives up in about 2 minutes"}},
 			{10 * time.Second, []string{"try 9 of 10 now", "gives up in about 2 minutes"}},
-			{50 * time.Second, []string{"gives up in less than a minute"}},
+			{20 * time.Second, []string{"gives up in about 1 minute ·"}},
+			{30 * time.Second, []string{"gives up in less than a minute"}},
 		} {
 			now = now.Add(step.later)
 			got := shown()

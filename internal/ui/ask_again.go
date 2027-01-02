@@ -82,10 +82,11 @@ func waitRows(text string, cols int, dim func(string) string) []string {
 // roughly is d in words for a time that nobody can know exactly.
 func roughly(d time.Duration) string {
 	switch {
-	case d <= time.Minute:
+	case d < time.Minute:
 		return "less than a minute"
 	case d < time.Hour:
-		return fmt.Sprintf("about %d minutes", int((d+30*time.Second)/time.Minute))
+		minutes := int((d + 30*time.Second) / time.Minute)
+		return fmt.Sprintf("about %d %s", minutes, textutil.Plural(minutes, "minute", "minutes"))
 	}
 	hours := int((d + 30*time.Minute) / time.Hour)
 	return fmt.Sprintf("about %d %s", hours, textutil.Plural(hours, "hour", "hours"))
