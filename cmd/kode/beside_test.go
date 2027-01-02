@@ -111,7 +111,7 @@ var besideATurn = []struct {
 	line, says string
 	opens      bool
 }{
-	{"/help", "keys in the views", false}, {"/cost", "session usage", false}, {"/context", "results of tools", false}, {"/doctor", "[info] language server", false},
+	{"/help", "commands:", false}, {"/cost", "session usage", false}, {"/context", "results of tools", false}, {"/doctor", "kode diagnostics:", false},
 	{"/cwd", "memory: local only", false}, {"/tasks", "no todos in this session", false}, {"/bashes", "no background processes", false},
 	{"/btw how far are you?", "half way through", true}, {"/export x.md", "messages to x.md", false}, {"/copy", "no answer to copy yet", false},
 	{"/model", "Select a model", true}, {"/model test-main", "model set to test-main", false}, {"/effort", "no reasoning levels to choose", false},

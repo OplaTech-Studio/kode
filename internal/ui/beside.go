@@ -18,10 +18,15 @@ func (a *Activity) Answer(line, answer string, lay func(width int) string, markd
 }
 
 // AnswerNow is Answer for the user at the terminal: while a reply is printed, which may take
-// minutes, the panel over the input box has the answer until the conversation does.
+// minutes, the panel over the input box has the answer until the conversation does. A long one is shown
+// from its command line on, as between two turns.
 func (a *Activity) AnswerNow(line, answer string, lay func(width int) string) {
-	if a.printWhole(func() string { return a.besideRows(line, answer, lay, false) }) && a.input != nil {
+	switch from, wait := a.printWhole(func() string { return a.besideRows(line, answer, lay, false) }); {
+	case wait && a.input != nil:
 		a.input.showAnswer(line, answer)
+	case !wait:
+		a.r.screen().jumpToBottom()     // also from the page that was asked for before
+		a.r.screen().showFrom(from + 1) // behind the blank row
 	}
 }
 
@@ -46,17 +51,17 @@ func (a *Activity) besideRows(line, answer string, lay func(width int) string, m
 
 // printWhole prints rows at once, or after the reply that is being printed, for which they wait. They
 // are drawn only then, as the window may have another width.
-func (a *Activity) printWhole(rows func() string) (wait bool) {
+func (a *Activity) printWhole(rows func() string) (from int, wait bool) {
 	a.mu.Lock()
 	wait = a.phase == phaseStreaming
 	if wait {
 		a.beside = append(a.beside, rows)
 	}
 	a.mu.Unlock()
-	if !wait {
-		a.print(rows())
+	if wait {
+		return 0, true
 	}
-	return wait
+	return a.print(rows()), false
 }
 
 // printBesideLocked prints what waited for the end of a reply.

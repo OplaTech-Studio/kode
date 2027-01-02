@@ -523,14 +523,14 @@ func (a *Activity) Info(text string) { a.print(a.r.notice(text, a.r.styles.Dim))
 // Warn is Info in the warning color.
 func (a *Activity) Warn(text string) { a.print(a.r.notice(text, a.r.styles.Warn)) }
 
-// print prints rows between status lines.
-func (a *Activity) print(rows string) {
+// print prints rows between status lines, and returns where a Screen has the first of them.
+func (a *Activity) print(rows string) (from int) {
 	a.mu.Lock()
 	above := a.aboveInput
 	a.mu.Unlock()
 	// Without mu: the editor may hold its own lock while it waits for mu.
-	if above != nil && above(rows) {
-		return
+	if from = a.r.screen().nextRow(); above != nil && above(rows) {
+		return from
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -543,8 +543,10 @@ func (a *Activity) print(rows string) {
 	if note {
 		markBlock(a.r.statusOut(), false)
 	}
+	from = a.r.screen().nextRow() // without the status lines, which were there
 	_, _ = io.WriteString(a.r.out, rows)
 	a.drawLocked()
+	return from
 }
 
 // Address prints hint as Info does and address below it as it is: a line break of

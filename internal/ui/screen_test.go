@@ -604,6 +604,22 @@ func TestCommandAnswerThatIsLongIsShownFromItsStart(t *testing.T) {
 	if got := frame(s, buf); got[0] != " > /recap" || got[1] != "  ⎿  row 01" {
 		t.Errorf("once the box has all its rows: %q", got)
 	}
+
+	// The same beside the work: what goes on below it has to wait, as the user has asked for the page.
+	s.jumpToBottom()
+	s.writeDock(box, 3, 0)
+	act := NewActivity(r, false, nil)
+	act.Thinking(1)
+	act.AnswerNow("/help", strings.Join(rows, "\n"), nil)
+	act.Info("something else")
+	if got := frame(s, buf); got[0] != "> /help" || got[1] != "  ⎿  row 01" {
+		t.Errorf("a long answer beside the work: %q", got)
+	}
+	act.AnswerNow("/cost", "one\ntwo", nil)
+	if got := strings.Join(frame(s, buf), "\n"); !strings.Contains(got, "something else") || !strings.Contains(got, "two") {
+		t.Errorf("a short one beside the work: %q", got)
+	}
+	act.Finish()
 }
 
 func TestScreenDockSitsUnderLiveRegionAndHasTheCursor(t *testing.T) {

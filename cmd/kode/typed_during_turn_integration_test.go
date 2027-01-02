@@ -78,7 +78,7 @@ func TestWhatIsTypedDuringATurnGoesIntoIt(t *testing.T) {
 	k.say("/btw how far are you?")
 	k.sees("half way through")
 	for _, c := range [][2]string{
-		{"/btw", "/btw how far are you?"}, {"/cost", "session usage"}, {"/doctor", "tool gofmt"}, {"/tasks", "no todos"},
+		{"/btw", "/btw how far are you?"}, {"/cost", "session usage"}, {"/doctor", "kode diagnostics:"}, {"/tasks", "no todos"},
 		{"/mcp", "MCP servers"},
 	} {
 		k.say(c[0])
