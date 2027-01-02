@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/fleet"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 	"github.com/OplaTech-Studio/kode/internal/web"
 )
 
@@ -233,6 +234,12 @@ func TestARunThatIsBlockedNeedsTheUser(t *testing.T) {
 	if failed := (fleet.Report{State: fleet.Failed}); b.beside(failed) != failed {
 		t.Error("a failed turn is hidden")
 	}
+	tw.blocked = ""
+	tw.app.goalState.Store(&ui.GoalState{Goal: "g", Ended: time.Now(), Now: "reached · 2 turns"})
+	if got := b.beside(done); got.State != fleet.Completed || got.Summary != "goal reached · "+done.Summary {
+		t.Errorf("with a goal that was reached: %+v", got)
+	}
+	tw.app.goalState.Store(nil)
 	tw.app.waitsUntil(time.Date(2026, 12, 31, 3, 4, 0, 0, time.UTC))
 	if got := b.beside(fleet.Report{State: fleet.Failed, Summary: "API 401: bad key"}); got.State != fleet.Working || got.Summary != "goes on at 03:04: API 401: bad key" {
 		t.Errorf("a session that goes on by itself after an error is %+v", got)

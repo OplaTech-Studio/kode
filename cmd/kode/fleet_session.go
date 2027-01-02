@@ -1039,6 +1039,8 @@ func (b *bgSession) beside(r fleet.Report) fleet.Report {
 		r.State, r.Summary = fleet.Working, b.line(doing)
 	case stopped != "":
 		r.State, r.Summary = fleet.Idle, stopped
+	case b.repl.app.goalReached(since):
+		r.Summary = b.line("goal reached · " + r.Summary)
 	}
 	return r
 }

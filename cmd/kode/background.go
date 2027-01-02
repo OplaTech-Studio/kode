@@ -314,6 +314,13 @@ func (a *app) goesOnBeside(goal, back, last string) string {
 	return goal
 }
 
+// goalReached reports whether the last goal has been reached since, which is when the user last asked
+// for something.
+func (a *app) goalReached(since time.Time) bool {
+	goal := a.goalState.Load()
+	return goal != nil && goal.Ended.After(since) && strings.HasPrefix(goal.Now, "reached")
+}
+
 // goalWaits is why the goal does not go on at once, "" without one.
 func (a *app) goalWaits() string {
 	goal := a.goalState.Load()
