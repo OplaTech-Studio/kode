@@ -577,12 +577,12 @@ func (s *editSession) boardHint(width int) string {
 	for _, parts := range [][]string{
 		{nextPaneHint, "↑/↓ to choose", openItemHint, "space to read", other, "esc to go back", "? for all keys"},
 		{nextPaneHint, openItemHint, "space to read", other, "esc to go back"},
-		{nextPaneHint, openItemHint, other, "esc"},
+		{nextPaneHint, openItemHint, other, "esc to go back"},
 	} {
 		line := strings.Join(slices.DeleteFunc(parts, func(p string) bool { return p == "" }), " · ")
 		if visibleWidth(line) <= width {
 			return line
 		}
 	}
-	return fitHint(width, "", nextPaneHint, other, "esc")
+	return fitHint(width, "", nextPaneHint, other, "esc to go back")
 }

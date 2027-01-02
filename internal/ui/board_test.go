@@ -990,7 +990,7 @@ func TestTheFooterSaysHowTheTeamStandsAsLongAsItCan(t *testing.T) {
 }
 
 // A terminal of 100 columns is wide enough for the tasks in columns, as is said of them: 96 are left
-// between its margins.
+// between its margins. In a small one the keys still say what they do.
 func TestTheColumnsFitInAHundred(t *testing.T) {
 	t.Parallel()
 	r := newTeamRig(t)
@@ -1003,4 +1003,9 @@ func TestTheColumnsFitInAHundred(t *testing.T) {
 	r.open(t)
 	r.typeKeys(t, "\x13")
 	r.waitText(t, "Waiting · 1")
+
+	r.typeKeys(t, "\x13")
+	r.tty.resize(56, 20)
+	r.scr.resized()
+	r.waitText(t, "· esc to go back")
 }
