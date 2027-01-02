@@ -30,11 +30,10 @@ func (r *appSessionResumer) hold(ctx context.Context, transcriptID string) (open
 	}
 	err = r.app.holdTranscript(ctx, transcriptID)
 	held, isHeld := errors.AsType[errHeld](err)
-	if !isHeld || r.opener == nil || openElsewhere(held.row) {
+	if !isHeld || openElsewhere(held.row) || r.opener == nil && r.app.background == nil {
 		return false, err
 	}
-	r.opener.there(held.row)
-	return true, nil
+	return true, r.openAway(held.row)
 }
 
 // away returns the session that was started for this folder in the background and works in a
@@ -86,10 +85,14 @@ func (r *appSessionResumer) withAway(ctx context.Context, mine []memory.SessionS
 
 // openAway opens row where it runs.
 func (r *appSessionResumer) openAway(row fleet.Session) error {
-	if r.opener == nil {
+	switch {
+	case r.opener != nil:
+		r.opener.there(row)
+	case r.app.background != nil: // a session in the background shows itself, and the list the others
+		return fmt.Errorf("%s runs in the background, too: ← goes to the list, and enter opens it there", termSafe(row.Name))
+	default:
 		return fmt.Errorf("this session works in a copy of the folder; kode attach %s opens it", row.ID)
 	}
-	r.opener.there(row)
 	return nil
 }
 

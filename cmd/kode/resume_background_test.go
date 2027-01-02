@@ -66,3 +66,16 @@ func TestResumeSaysWithWhatASessionGoesOnHere(t *testing.T) {
 	s.send("\x04")
 	s.ends()
 }
+
+// A session in the background shows nothing but itself, so there /resume says where the other one is.
+func TestResumeInABackgroundSessionNamesTheList(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	one, two := r.start("say one"), r.start("say two")
+	r.waitState(one, fleet.Completed)
+	row := r.waitState(two, fleet.Completed)
+	a := r.attach(one)
+	waitForPlain(t, a.seen, "Did: say one")
+	a.typed <- "/resume " + row.SessionID + "\r"
+	waitForPlain(t, a.seen, "runs in the background, too: ← goes to the list, and enter opens it there")
+}
