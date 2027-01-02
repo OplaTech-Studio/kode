@@ -323,7 +323,7 @@ func TestAToolNamedLikeARuleIsJudged(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tool := range []string{"mcp__github__list_rulesets", "mcp__acl__get_deny_list"} {
-		if dec, reason := auth.EvaluateMCPTool(tool); dec != agent.DecisionAsk || needsPerson(reason) {
+		if dec, reason := auth.EvaluateMCPTool(tool, tool); dec != agent.DecisionAsk || needsPerson(reason) {
 			t.Errorf("%s: %v (%s)", tool, dec, reason)
 		}
 	}

@@ -1025,8 +1025,9 @@ func (a *Authorizer) CanPersistMCPTool() bool {
 // EvaluateMCPTool checks whether invoking rawTool (mcp__<server>__<tool>) is
 // allowed, asked for, or denied. External MCP tools are critical capabilities:
 // deny rules and plan/read-only mode always deny, and default, acceptEdits, and
-// auto modes all ask unless the tool is explicitly in allow_mcp_tools.
-func (a *Authorizer) EvaluateMCPTool(rawTool string) (Decision, string) {
+// auto modes all ask unless the tool is explicitly in allow_mcp_tools. own is rawTool
+// with the name that the tool has at its server, which a rule may give as well.
+func (a *Authorizer) EvaluateMCPTool(rawTool, own string) (Decision, string) {
 	if a != nil && a.offline() != "" {
 		return DecisionDeny, a.offline()
 	}
@@ -1034,6 +1035,9 @@ func (a *Authorizer) EvaluateMCPTool(rawTool string) (Decision, string) {
 		return DecisionDeny, "permission authorizer is not configured"
 	}
 	tool, err := config.NormalizeMCPToolName(rawTool)
+	if err == nil && tool != rawTool { // the name of its server belongs into own
+		err = fmt.Errorf("%q is no name of a tool in kode", rawTool)
+	}
 	if err != nil {
 		return DecisionDeny, "invalid MCP tool: " + err.Error()
 	}
@@ -1047,8 +1051,9 @@ func (a *Authorizer) EvaluateMCPTool(rawTool string) (Decision, string) {
 	deny := a.session.denyMCPTools
 	a.session.mu.RUnlock()
 
-	named := func(rule string) bool { return config.MCPToolRuleCovers(rule, tool) }
-	if slices.ContainsFunc(deny, named) {
+	named := func(rule string) bool { return config.MCPToolRuleCovers(rule, tool, own) }
+	mayMean := func(rule string) bool { return config.MCPToolRuleMayMean(rule, tool, own) }
+	if slices.ContainsFunc(deny, mayMean) {
 		return DecisionDeny, fmt.Sprintf("MCP tool %q is blocked by deny_mcp_tools", tool)
 	}
 	if mode == ModePlan {
@@ -1056,6 +1061,9 @@ func (a *Authorizer) EvaluateMCPTool(rawTool string) (Decision, string) {
 	}
 	if slices.ContainsFunc(allow, named) || mode == ModeBypass {
 		return DecisionAllow, ""
+	}
+	if i := slices.IndexFunc(allow, mayMean); i >= 0 {
+		return DecisionAsk, fmt.Sprintf("the rule %q allows another tool: this one is %s at its server, and %s in kode, by which a rule can allow it", allow[i], own, tool)
 	}
 	return DecisionAsk, fmt.Sprintf("MCP tool %q requires approval", tool)
 }
@@ -1075,10 +1083,7 @@ func (a *Authorizer) PersistMCPTool(rawTool string) error {
 	defer s.saveMu.Unlock()
 
 	s.mu.Lock()
-	already := slices.ContainsFunc(s.sources.project.AllowMCPTools, func(existing string) bool {
-		norm, nErr := config.NormalizeMCPToolName(existing)
-		return nErr == nil && norm == tool
-	})
+	already := slices.ContainsFunc(s.sources.project.AllowMCPTools, func(existing string) bool { return strings.TrimSpace(existing) == tool })
 	if !already {
 		s.sources.project.AllowMCPTools = append(slices.Clip(s.sources.project.AllowMCPTools), tool)
 		s.compileLocked()

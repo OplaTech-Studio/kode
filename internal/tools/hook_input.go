@@ -107,7 +107,7 @@ func carriesMarker(raw json.RawMessage) bool {
 // hook and the tool may read differently, and an updated_input that carries the
 // redaction marker back.
 func (h *hookExecutor) PreToolUse(ctx context.Context, agentName, toolName, callID string, input json.RawMessage) (agent.HookDecision, error) {
-	if inHookExecution(ctx) || !h.hasMatchingEventHooks(config.HookPreToolUse, toolName) {
+	if inHookExecution(ctx) || !h.hasMatchingEventHooks(ctx, config.HookPreToolUse, toolName) {
 		return agent.HookDecision{}, nil
 	}
 	if msg := ambiguousArgument(toolName, input); msg != "" {

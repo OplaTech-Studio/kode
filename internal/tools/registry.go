@@ -294,7 +294,7 @@ type Registry struct {
 	tools     map[string]Tool
 	truncator *Truncator
 	selection *Selection
-	leftOut   []string // MCP tools the selection turned away
+	leftOut   []Tool // MCP tools the selection turned away
 	fsState   *sharedFSState
 	closers   []func() error
 
@@ -377,16 +377,16 @@ func (r *Registry) Register(t Tool) error {
 	if t == nil {
 		return errors.New("tools: cannot register nil tool")
 	}
-	name := strings.TrimSpace(t.Spec().Name)
+	name, own := toolNames(t)
 	if name == "" {
 		return errors.New("tools: tool name must not be empty")
 	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.selection.Offers(name) {
+	if !r.selection.offers(name, own) {
 		if PackOf(name) == config.PackMCP {
-			r.leftOut = append(r.leftOut, name)
+			r.leftOut = append(r.leftOut, t)
 		}
 		return nil
 	}
@@ -446,7 +446,7 @@ func (r *Registry) ReplaceToolsByPrefix(prefix string, list []Tool) error {
 		}
 	}
 	for _, t := range list {
-		if name := strings.TrimSpace(t.Spec().Name); r.selection.Offers(name) {
+		if name, own := toolNames(t); r.selection.offers(name, own) {
 			r.tools[name] = t
 		}
 	}
@@ -461,11 +461,16 @@ func (r *Registry) UnmatchedMCPEntries() []string {
 	if r.selection == nil {
 		return nil
 	}
-	names := slices.AppendSeq(slices.Clone(r.leftOut), maps.Keys(r.tools))
-	return slices.DeleteFunc(slices.Concat(r.selection.allowed, r.selection.disallowed), func(e string) bool {
-		return !strings.HasPrefix(e, mcpToolPrefix) ||
-			slices.ContainsFunc(names, func(name string) bool { return entryMatches(e, name) })
-	})
+	known := slices.AppendSeq(slices.Clone(r.leftOut), maps.Values(r.tools))
+	idle := func(entries []string, covers func(entry, name, own string) bool) []string {
+		return slices.DeleteFunc(slices.Clone(entries), func(e string) bool {
+			return !strings.HasPrefix(e, mcpToolPrefix) || slices.ContainsFunc(known, func(t Tool) bool {
+				name, own := toolNames(t)
+				return covers(e, name, own)
+			})
+		})
+	}
+	return slices.Concat(idle(r.selection.allowed, allowsTool), idle(r.selection.disallowed, disallowsTool))
 }
 
 // AddHookSecrets registers additional secret literals (for example from
@@ -568,6 +573,7 @@ func (r *Registry) executeWithHooks(ctx context.Context, t Tool, name string, ar
 		return *denied, nil
 	}
 
+	ctx = withOwnName(ctx, t)
 	ac := AgentFromContext(ctx, r.fsState.defaultAuth, r.fsState.defaultTracker)
 	ev, _ := agent.ToolEventFromContext(ctx)
 
@@ -727,7 +733,7 @@ func (r *Registry) runPostToolUse(
 	run := func() (string, error) {
 		return st.hooks.PostToolUse(ctx, ac.Name, name, callID, args, out.Content, out.IsError)
 	}
-	if (name != "edit_file" && name != "write_file" && name != notebookEditName) || out.IsError || !st.hooks.hasMatchingEventHooks(config.HookPostToolUse, name) {
+	if (name != "edit_file" && name != "write_file" && name != notebookEditName) || out.IsError || !st.hooks.hasMatchingEventHooks(ctx, config.HookPostToolUse, name) {
 		return run()
 	}
 	var target struct {

@@ -1290,7 +1290,7 @@ func TestMCPToolHookAskSharesOneDialogWithToolPolicy(t *testing.T) {
 				return
 			}
 			// The persisted grant covers the policy; the hook still asks.
-			if d, _ := env.auth.EvaluateMCPTool("mcp__local__echo"); d != agent.DecisionAllow {
+			if d, _ := env.auth.EvaluateMCPTool("mcp__local__echo", "mcp__local__echo"); d != agent.DecisionAllow {
 				t.Fatalf("policy grant was not persisted: %v", d)
 			}
 			if _, err := reg.Execute(context.Background(), "mcp__local__echo", json.RawMessage(`{}`)); err != nil {

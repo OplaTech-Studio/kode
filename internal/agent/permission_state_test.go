@@ -165,7 +165,7 @@ func TestANilAuthorizerRefusesWhatNeedsARule(t *testing.T) {
 	if auth.CanPersistMCPTool() {
 		t.Error("a nil authorizer may not record an MCP tool grant")
 	}
-	if dec, reason := auth.EvaluateMCPTool("mcp__git__status"); dec != agent.DecisionDeny || reason != "permission authorizer is not configured" {
+	if dec, reason := auth.EvaluateMCPTool("mcp__git__status", "mcp__git__status"); dec != agent.DecisionDeny || reason != "permission authorizer is not configured" {
 		t.Errorf("EvaluateMCPTool = %v (%s), want deny for want of a configuration", dec, reason)
 	}
 	for name, err := range map[string]error{

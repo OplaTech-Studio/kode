@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -36,21 +35,8 @@ type toolDigestEntry struct {
 	InputSchema json.RawMessage `json:"input_schema"`
 }
 
-// dotsAndUnderscores may stand in the name of a tool, but only a single underscore may
-// where kode puts mcp__<server>__ before it, and no dot, which model APIs refuse.
-var dotsAndUnderscores = regexp.MustCompile(`[._]+`)
-
-// maxRawToolName is how long the name of a tool may be at its server, as the specification has it.
-const maxRawToolName = 128
-
-// exposedName is the name that a tool has in kode, for the model and for the rules.
-func exposedName(server, rawToolName string) (string, error) {
-	slug := strings.Trim(dotsAndUnderscores.ReplaceAllString(rawToolName, "_"), "_")
-	if slug == "" || len(rawToolName) > maxRawToolName { // a megabyte of dots would be one underscore
-		slug = rawToolName // which is refused
-	}
-	return config.FormatMCPToolName(server, slug)
-}
+// ownName is how a rule names a tool that gives it the name of its server.
+func ownName(server, rawToolName string) string { return "mcp__" + server + "__" + rawToolName }
 
 // readTools validates the tool list of a server and puts its tools, sanitized and
 // sorted by ExposedName, into got, with the canonical SHA-256 digest of their
@@ -73,7 +59,7 @@ func (got *offer) readTools(serverName string, rawTools []wireToolDef) error {
 		if slices.ContainsFunc(rawTools[:i], rt.same) { // a server without pages sends them all for each
 			continue
 		}
-		exposed, err := exposedName(serverName, rt.Name)
+		exposed, err := config.FormatMCPToolName(serverName, rt.Name)
 		if other, known := taken[exposed]; err == nil && known {
 			err = fmt.Errorf("MCP tool name %q is that of the tool %q in kode", rt.Name, other)
 			if other == rt.Name {

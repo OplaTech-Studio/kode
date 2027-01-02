@@ -122,20 +122,43 @@ func entryMatches(entry, name string) bool {
 	return strings.HasPrefix(entry, mcpToolPrefix) && strings.HasPrefix(name, entry+"__")
 }
 
-func anyEntryMatches(entries []string, name string) bool {
-	return slices.ContainsFunc(entries, func(e string) bool { return entryMatches(e, name) })
+// OwnNamer is a tool that the MCP server it comes from may call something else than kode
+// does. Rules, flags and the matchers of hooks may give either name.
+type OwnNamer interface{ OwnName() string }
+
+// toolNames are the name of t and mcp__<server>__ with its own; the same twice for a tool
+// that has only one.
+func toolNames(t Tool) (name, own string) {
+	name = strings.TrimSpace(t.Spec().Name)
+	if o, ok := t.(OwnNamer); ok {
+		return name, o.OwnName()
+	}
+	return name, name
+}
+
+// allowsTool is entryMatches for a tool with two names. Of its own only the whole counts:
+// mcp__a__b is no server whose tool is c, as in mcp__a__b__c.
+func allowsTool(entry, name, own string) bool {
+	return entryMatches(entry, name) || strings.HasPrefix(entry, mcpToolPrefix) && config.MCPToolRuleCovers(entry, own)
+}
+
+// disallowsTool also takes away a tool that has in kode the name of the one that is meant.
+func disallowsTool(entry, name, own string) bool {
+	return entryMatches(entry, name) || strings.HasPrefix(entry, mcpToolPrefix) && config.MCPToolRuleMayMean(entry, name, own)
 }
 
 // Offers reports whether the session has the tool. MCP tools count as chosen
 // unless a flag says otherwise: the user configured their server.
-func (s *Selection) Offers(name string) bool {
+func (s *Selection) Offers(name string) bool { return s.offers(name, name) }
+
+func (s *Selection) offers(name, own string) bool {
 	switch {
 	case s == nil:
 		return true
-	case anyEntryMatches(s.disallowed, name):
+	case slices.ContainsFunc(s.disallowed, func(e string) bool { return disallowsTool(e, name, own) }):
 		return false
 	case len(s.allowed) > 0:
-		return anyEntryMatches(s.allowed, name)
+		return slices.ContainsFunc(s.allowed, func(e string) bool { return allowsTool(e, name, own) })
 	}
 	pack := PackOf(name)
 	return !slices.Contains(optionalPacks, pack) || slices.Contains(s.packs, pack)

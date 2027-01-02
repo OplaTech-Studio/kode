@@ -130,11 +130,20 @@ func TestMCPToolNameFormat(t *testing.T) {
 		{"github", strings.Repeat("t", 60)},
 		{"git__hub", "x"},
 		{"github", "a b"},
-		{"github", "_x"},
+		{"github", "._."},
 		{"", "x"},
 	} {
 		if _, err := config.FormatMCPToolName(bad[0], bad[1]); err == nil {
 			t.Errorf("FormatMCPToolName(%q, %q) accepted", bad[0], bad[1])
+		}
+	}
+	for _, own := range []string{"files.delete", "files__delete", "_files..delete_"} {
+		name, err := config.FormatMCPToolName("srv", own)
+		if norm, nErr := config.NormalizeMCPToolName("mcp__srv__" + own); err != nil || nErr != nil || name != "mcp__srv__files_delete" || norm != name {
+			t.Errorf("%s: %q, %v; in a rule %q, %v", own, name, err, norm, nErr)
+		}
+		if rule, err := config.NormalizeMCPToolRule("mcp__srv__" + own); err != nil || rule != "mcp__srv__"+own {
+			t.Errorf("a rule with %s: %q, %v, want it as it was written", own, rule, err)
 		}
 	}
 	if _, _, err := config.ParseMCPToolName("bash"); err == nil {

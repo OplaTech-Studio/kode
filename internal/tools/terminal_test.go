@@ -352,7 +352,7 @@ func TestAHookOnBashGuardsATerminalToo(t *testing.T) {
 	t.Parallel()
 	hooks := []config.LifecycleHook{{Matcher: "^bash$", Command: []string{"guard"}}, {Matcher: "^edit_file$", Command: []string{"other"}}}
 	for tool, want := range map[string]int{"bash": 1, terminalStartName: 1, "terminal_type": 0, "read_file": 0} {
-		if got := len(filterLifecycleHooks(hooks, tool)); got != want {
+		if got := len(filterLifecycleHooks(hooks, hookedNames(t.Context(), tool))); got != want {
 			t.Errorf("%s: %d hooks, want %d", tool, got, want)
 		}
 	}

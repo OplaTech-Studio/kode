@@ -1006,7 +1006,7 @@ func TestPermissionsMCPEnterActions(t *testing.T) {
 	if acts := p.items[1]; len(acts) != 2 || acts[0].Label != "Remove" || acts[1].Label != "Move to deny" {
 		t.Fatalf("actions = %+v", acts)
 	}
-	if dec, _ := f.auth.EvaluateMCPTool(mcpAllowStatus); dec != agent.DecisionDeny {
+	if dec, _ := f.auth.EvaluateMCPTool(mcpAllowStatus, mcpAllowStatus); dec != agent.DecisionDeny {
 		t.Errorf("after moving to deny, decision = %s, want deny", dec)
 	}
 	loaded, err := config.LoadProjectPermissions(f.permFn)
@@ -1027,7 +1027,7 @@ func TestPermissionsMCPEnterActions(t *testing.T) {
 	if len(p2.questions) != 1 || !strings.Contains(p2.questions[0], `Remove the deny MCP tool "mcp__git__status"`) {
 		t.Errorf("questions = %q", p2.questions)
 	}
-	if dec, _ := f.auth.EvaluateMCPTool(mcpAllowStatus); dec != agent.DecisionAsk {
+	if dec, _ := f.auth.EvaluateMCPTool(mcpAllowStatus, mcpAllowStatus); dec != agent.DecisionAsk {
 		t.Errorf("after removal, decision = %s, want ask", dec)
 	}
 }
@@ -1079,7 +1079,7 @@ func TestPermissionsMCPRepositoryRuleAndCancel(t *testing.T) {
 			t.Errorf("%s: = (%+v, %v), want cancelled", tc.name, res, err)
 		}
 	}
-	if dec, _ := f.auth.EvaluateMCPTool(mcpAllowStatus); dec != agent.DecisionAllow {
+	if dec, _ := f.auth.EvaluateMCPTool(mcpAllowStatus, mcpAllowStatus); dec != agent.DecisionAllow {
 		t.Errorf("decision = %s, want the rule still allowed", dec)
 	}
 }
@@ -1104,7 +1104,7 @@ func TestPermissionsMCPEditTheFileCannotMake(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), `"mcp__git__commit" is not in allow_mcp_tools of `+f.globalPath) {
 			t.Errorf("%s: /permissions = %v, want the missing tool named with the file", tc.name, err)
 		}
-		if dec, _ := f.auth.EvaluateMCPTool(mcpAllowCommit); dec != agent.DecisionAllow {
+		if dec, _ := f.auth.EvaluateMCPTool(mcpAllowCommit, mcpAllowCommit); dec != agent.DecisionAllow {
 			t.Errorf("%s: decision = %s, want the rule still in force", tc.name, dec)
 		}
 	}

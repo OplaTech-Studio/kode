@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -111,10 +112,22 @@ func ValidateMCPServerName(name string) error {
 	return validateMCPSlug("MCP server name", name)
 }
 
-// ValidateMCPToolSlug enforces [a-zA-Z0-9_-]+ (1..64 bytes) without "__" or
-// leading/trailing "_" on a tool name advertised by an MCP server.
-func ValidateMCPToolSlug(slug string) error {
-	return validateMCPSlug("MCP tool name", slug)
+// maxOwnMCPToolName is how long the name of a tool may be at its server, as the
+// specification has it.
+const maxOwnMCPToolName = 128
+
+// dotsAndUnderscores may stand in the name of a tool, but only a single underscore may
+// where kode puts mcp__<server>__ before it, and no dot, which model APIs refuse.
+var dotsAndUnderscores = regexp.MustCompile(`[._]+`)
+
+// mcpToolSlug is the last part of the name that a tool has in kode, for the model and for
+// the rules, out of the name that it has at its server.
+func mcpToolSlug(own string) (string, error) {
+	slug := strings.Trim(dotsAndUnderscores.ReplaceAllString(own, "_"), "_")
+	if slug == "" || len(own) > maxOwnMCPToolName { // a megabyte of dots would be one underscore
+		slug = own // which is refused
+	}
+	return slug, validateMCPSlug("MCP tool name", slug)
 }
 
 func validateMCPSlug(kind, s string) error {
@@ -140,12 +153,14 @@ func validateMCPSlug(kind, s string) error {
 	return nil
 }
 
-// FormatMCPToolName constructs the canonical mcp__<server>__<tool> identifier.
-func FormatMCPToolName(server, tool string) (string, error) {
+// FormatMCPToolName constructs the canonical mcp__<server>__<tool> identifier of a tool
+// that its server calls own.
+func FormatMCPToolName(server, own string) (string, error) {
 	if err := ValidateMCPServerName(server); err != nil {
 		return "", err
 	}
-	if err := ValidateMCPToolSlug(tool); err != nil {
+	tool, err := mcpToolSlug(own)
+	if err != nil {
 		return "", err
 	}
 	name := "mcp__" + server + "__" + tool
@@ -155,7 +170,8 @@ func FormatMCPToolName(server, tool string) (string, error) {
 	return name, nil
 }
 
-// ParseMCPToolName splits mcp__<server>__<tool> and validates both slugs.
+// ParseMCPToolName splits mcp__<server>__<tool>, where the tool may have the name of its
+// server, into the two parts of its name in kode.
 func ParseMCPToolName(raw string) (server, tool string, err error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -177,7 +193,7 @@ func ParseMCPToolName(raw string) (server, tool string, err error) {
 	if err := ValidateMCPServerName(server); err != nil {
 		return "", "", err
 	}
-	if err := ValidateMCPToolSlug(tool); err != nil {
+	if tool, err = mcpToolSlug(tool); err != nil {
 		return "", "", err
 	}
 	return server, tool, nil
@@ -194,11 +210,13 @@ func NormalizeMCPToolName(raw string) (string, error) {
 
 // NormalizeMCPToolRule validates an entry of allow_mcp_tools or deny_mcp_tools:
 // a tool, or those of one server whose names fit a pattern in which * stands for
-// any characters, such as mcp__github__get_*.
+// any characters, such as mcp__github__get_*. It stays as it is written, for it may give the
+// tool the name of its server, which two tools can share in kode.
 func NormalizeMCPToolRule(raw string) (string, error) {
 	rule := strings.TrimSpace(raw)
 	if !strings.Contains(rule, "*") {
-		return NormalizeMCPToolName(rule)
+		_, err := NormalizeMCPToolName(rule)
+		return rule, err
 	}
 	server, _, _ := strings.Cut(strings.TrimPrefix(rule, "mcp__"), "__")
 	if strings.Contains(server, "*") {
@@ -211,10 +229,26 @@ func NormalizeMCPToolRule(raw string) (string, error) {
 	return rule, nil
 }
 
-// MCPToolRuleCovers reports whether rule, a normalized one, is for tool.
-func MCPToolRuleCovers(rule, tool string) bool {
-	covers, err := path.Match(rule, tool)
-	return err == nil && covers
+// MCPToolRuleCovers reports whether rule, a normalized one, is for the tool with one of names:
+// the one that it has in kode, and mcp__<server>__ with its own.
+func MCPToolRuleCovers(rule string, names ...string) bool {
+	return slices.ContainsFunc(names, func(name string) bool {
+		covers, err := path.Match(rule, name)
+		return err == nil && covers
+	})
+}
+
+// MCPToolRuleMayMean is MCPToolRuleCovers for a rule that denies. It also covers a tool that
+// has in kode the name of the one that is meant.
+func MCPToolRuleMayMean(rule, tool, own string) bool {
+	if MCPToolRuleCovers(rule, tool, own) {
+		return true
+	}
+	if name, err := NormalizeMCPToolName(rule); err == nil {
+		return name == tool
+	}
+	server, pattern, _ := strings.Cut(strings.TrimPrefix(rule, "mcp__"), "__")
+	return MCPToolRuleCovers("mcp__"+server+"__"+dotsAndUnderscores.ReplaceAllString(pattern, "_"), tool)
 }
 
 // ValidateMCPEnvKey validates an environment variable name declared in env_keys

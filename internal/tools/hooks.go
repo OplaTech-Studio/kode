@@ -557,12 +557,13 @@ func (h *hookExecutor) NotifyApprovalNeeded(ctx context.Context, message string)
 	_ = h.Notify(ctx, "approval_needed", message)
 }
 
-func (h *hookExecutor) hasMatchingEventHooks(ev config.HookEvent, target string) bool {
+func (h *hookExecutor) hasMatchingEventHooks(ctx context.Context, ev config.HookEvent, target string) bool {
 	if h == nil || h.state == nil {
 		return false
 	}
-	return len(filterLifecycleHooks(h.state.cfg.Hooks.ForEvent(ev), target)) > 0 ||
-		len(filterLifecycleHooks(h.state.cfg.ProjectHooks.ForEvent(ev), target)) > 0
+	names := hookedNames(ctx, target)
+	return len(filterLifecycleHooks(h.state.cfg.Hooks.ForEvent(ev), names)) > 0 ||
+		len(filterLifecycleHooks(h.state.cfg.ProjectHooks.ForEvent(ev), names)) > 0
 }
 
 func (h *hookExecutor) runEvent(
@@ -592,8 +593,9 @@ func (h *hookExecutor) runEventWithMutableInput(
 		return agent.HookDecision{}, err
 	}
 
-	globalMatched := filterLifecycleHooks(h.state.cfg.Hooks.ForEvent(ev), matchTarget)
-	projectMatched := filterLifecycleHooks(h.state.cfg.ProjectHooks.ForEvent(ev), matchTarget)
+	names := hookedNames(ctx, matchTarget)
+	globalMatched := filterLifecycleHooks(h.state.cfg.Hooks.ForEvent(ev), names)
+	projectMatched := filterLifecycleHooks(h.state.cfg.ProjectHooks.ForEvent(ev), names)
 	if len(globalMatched) == 0 && len(projectMatched) == 0 {
 		return agent.HookDecision{}, nil
 	}
@@ -778,7 +780,29 @@ func claudeName(tool string) string {
 	return strings.Join(words, "")
 }
 
-func filterLifecycleHooks(hooks []config.LifecycleHook, target string) []matchedLifecycleHook {
+type ownNameKey struct{}
+
+// withOwnName keeps the two names of t, which is called, for the matchers of its hooks.
+func withOwnName(ctx context.Context, t Tool) context.Context {
+	name, own := toolNames(t)
+	return context.WithValue(ctx, ownNameKey{}, [2]string{name, own})
+}
+
+// hookedNames are the names by which the matcher of a hook may know target, which for most
+// events is no tool: its own, that of the tool whose guards it has too, and the one that it
+// has at its MCP server.
+func hookedNames(ctx context.Context, target string) []string {
+	names := []string{target}
+	if like := guardedLike[target]; like != "" {
+		names = append(names, like)
+	}
+	if called, _ := ctx.Value(ownNameKey{}).([2]string); called[0] == target && called[1] != target {
+		names = append(names, called[1])
+	}
+	return names
+}
+
+func filterLifecycleHooks(hooks []config.LifecycleHook, names []string) []matchedLifecycleHook {
 	if len(hooks) == 0 {
 		return nil
 	}
@@ -804,7 +828,7 @@ func filterLifecycleHooks(hooks []config.LifecycleHook, target string) []matched
 		fits := func(tool string) bool {
 			return re.MatchString(tool) || err == nil && whole.MatchString(claudeName(tool))
 		}
-		if like := guardedLike[target]; fits(target) || like != "" && fits(like) {
+		if slices.ContainsFunc(names, fits) {
 			out = append(out, matchedLifecycleHook{hook: item, label: label})
 		}
 	}

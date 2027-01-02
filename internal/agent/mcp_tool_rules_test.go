@@ -91,7 +91,7 @@ func TestMCPToolRulesDecideAskAllowDenyAndWhoMayGrant(t *testing.T) {
 		{"git__push", agent.DecisionDeny, `must start with "mcp__"`},
 		{"", agent.DecisionDeny, "must not be empty"},
 	} {
-		dec, reason := auth.EvaluateMCPTool(tc.tool)
+		dec, reason := auth.EvaluateMCPTool(tc.tool, tc.tool)
 		if dec != tc.want || !strings.Contains(reason, tc.reason) {
 			t.Errorf("EvaluateMCPTool(%q) = %v (%s), want %v naming %q", tc.tool, dec, reason, tc.want, tc.reason)
 		}
@@ -99,7 +99,7 @@ func TestMCPToolRulesDecideAskAllowDenyAndWhoMayGrant(t *testing.T) {
 
 	// A read-only sub-agent reaches no MCP server and grants nothing.
 	readOnly := auth.NarrowChild(true, nil)
-	if dec, reason := readOnly.EvaluateMCPTool("mcp__git__status"); dec != agent.DecisionDeny ||
+	if dec, reason := readOnly.EvaluateMCPTool("mcp__git__status", "mcp__git__status"); dec != agent.DecisionDeny ||
 		reason != "MCP tools are disabled for read-only sub-agent" {
 		t.Errorf("read-only sub-agent = %v (%s), want deny", dec, reason)
 	}
@@ -112,7 +112,7 @@ func TestMCPToolRulesDecideAskAllowDenyAndWhoMayGrant(t *testing.T) {
 
 	// A member kept off the network is refused whatever its rules say.
 	offline := auth.WithBounds(agent.Bounds{NoNetwork: true})
-	if dec, reason := offline.EvaluateMCPTool("mcp__git__status"); dec != agent.DecisionDeny ||
+	if dec, reason := offline.EvaluateMCPTool("mcp__git__status", "mcp__git__status"); dec != agent.DecisionDeny ||
 		!strings.Contains(reason, agent.OutOfBounds) {
 		t.Errorf("EvaluateMCPTool without network = %v (%s), want a refusal from its bounds", dec, reason)
 	}
@@ -121,7 +121,7 @@ func TestMCPToolRulesDecideAskAllowDenyAndWhoMayGrant(t *testing.T) {
 	if err := auth.SetMode(agent.ModePlan); err != nil {
 		t.Fatal(err)
 	}
-	if dec, reason := auth.EvaluateMCPTool("mcp__git__status"); dec != agent.DecisionDeny ||
+	if dec, reason := auth.EvaluateMCPTool("mcp__git__status", "mcp__git__status"); dec != agent.DecisionDeny ||
 		reason != "MCP tools are disabled in plan mode" {
 		t.Errorf("EvaluateMCPTool in plan mode = %v (%s), want deny", dec, reason)
 	}
@@ -139,7 +139,7 @@ func TestMCPToolGrantIsSavedOnceAndMovesBetweenSources(t *testing.T) {
 	if err := auth.PersistMCPTool("mcp__git__push"); err != nil {
 		t.Fatalf("PersistMCPTool: %v", err)
 	}
-	if dec, reason := auth.EvaluateMCPTool("mcp__git__push"); dec != agent.DecisionAllow {
+	if dec, reason := auth.EvaluateMCPTool("mcp__git__push", "mcp__git__push"); dec != agent.DecisionAllow {
 		t.Errorf("mcp__git__push after the grant = %v (%s), want allow", dec, reason)
 	}
 	if err := auth.PersistMCPTool("mcp__git__push"); err != nil {
@@ -160,7 +160,7 @@ func TestMCPToolGrantIsSavedOnceAndMovesBetweenSources(t *testing.T) {
 	if err := auth.EditMCPTool(config.SourceProject, config.RuleAllow, config.RuleDeny, "mcp__git__push"); err != nil {
 		t.Fatalf("EditMCPTool move: %v", err)
 	}
-	if dec, reason := auth.EvaluateMCPTool("mcp__git__push"); dec != agent.DecisionDeny {
+	if dec, reason := auth.EvaluateMCPTool("mcp__git__push", "mcp__git__push"); dec != agent.DecisionDeny {
 		t.Errorf("mcp__git__push after the move = %v (%s), want deny", dec, reason)
 	}
 	raw, _ = os.ReadFile(permFile)
@@ -172,19 +172,19 @@ func TestMCPToolGrantIsSavedOnceAndMovesBetweenSources(t *testing.T) {
 	if err := auth.EditMCPTool(config.SourceSession, "", config.RuleAllow, "mcp__git__log"); err != nil {
 		t.Fatalf("EditMCPTool session: %v", err)
 	}
-	if dec, _ := auth.EvaluateMCPTool("mcp__git__log"); dec != agent.DecisionAllow {
+	if dec, _ := auth.EvaluateMCPTool("mcp__git__log", "mcp__git__log"); dec != agent.DecisionAllow {
 		t.Errorf("mcp__git__log after the session grant = %v, want allow", dec)
 	}
 	if err := auth.EditMCPTool(config.SourceSession, config.RuleAllow, "", "mcp__git__log"); err != nil {
 		t.Fatalf("EditMCPTool session remove: %v", err)
 	}
-	if dec, _ := auth.EvaluateMCPTool("mcp__git__log"); dec != agent.DecisionAsk {
+	if dec, _ := auth.EvaluateMCPTool("mcp__git__log", "mcp__git__log"); dec != agent.DecisionAsk {
 		t.Errorf("mcp__git__log after the session grant is removed = %v, want ask", dec)
 	}
 	if err := auth.EditMCPTool(config.SourceGlobal, "", config.RuleAllow, "mcp__git__diff"); err != nil {
 		t.Fatalf("EditMCPTool global: %v", err)
 	}
-	if dec, _ := auth.EvaluateMCPTool("mcp__git__diff"); dec != agent.DecisionAllow {
+	if dec, _ := auth.EvaluateMCPTool("mcp__git__diff", "mcp__git__diff"); dec != agent.DecisionAllow {
 		t.Errorf("mcp__git__diff after the global grant = %v, want allow", dec)
 	}
 	raw, _ = os.ReadFile(globalPath)
@@ -204,10 +204,10 @@ func TestMCPToolGrantIsSavedOnceAndMovesBetweenSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dec, _ := next.EvaluateMCPTool("mcp__git__push"); dec != agent.DecisionDeny {
+	if dec, _ := next.EvaluateMCPTool("mcp__git__push", "mcp__git__push"); dec != agent.DecisionDeny {
 		t.Errorf("saved deny rule = %v, want deny", dec)
 	}
-	if dec, _ := next.EvaluateMCPTool("mcp__git__diff"); dec != agent.DecisionAllow {
+	if dec, _ := next.EvaluateMCPTool("mcp__git__diff", "mcp__git__diff"); dec != agent.DecisionAllow {
 		t.Errorf("saved allow rule = %v, want allow", dec)
 	}
 }
@@ -273,7 +273,7 @@ func TestMCPToolRuleEditsRefuseWhatTheyMustNotChange(t *testing.T) {
 	if err := auth.EditMCPTool(config.SourceProject, "", config.RuleAllow, "mcp__git__push"); err == nil {
 		t.Error("EditMCPTool with an unwritable permissions file = nil, want an error")
 	}
-	if dec, reason := auth.EvaluateMCPTool("mcp__git__push"); dec != agent.DecisionAsk {
+	if dec, reason := auth.EvaluateMCPTool("mcp__git__push", "mcp__git__push"); dec != agent.DecisionAsk {
 		t.Errorf("mcp__git__push after the failed save = %v (%s), want ask still", dec, reason)
 	}
 	if got := mcpToolRuleStrings(auth.MCPTools()); !slices.Equal(got, before) {
@@ -315,14 +315,14 @@ func TestMCPToolRulesWithAPattern(t *testing.T) {
 		"mcp__notes__delete_all":       agent.DecisionDeny,
 		"mcp__notes__*":                agent.DecisionDeny,
 	} {
-		if dec, reason := auth.EvaluateMCPTool(tool); dec != want {
+		if dec, reason := auth.EvaluateMCPTool(tool, tool); dec != want {
 			t.Errorf("%s: %v (%s), want %v", tool, dec, reason, want)
 		}
 	}
 	if err := auth.EditMCPTool(config.SourceGlobal, config.RuleAllow, "", "mcp__notes__*"); err != nil {
 		t.Fatal(err)
 	}
-	if dec, _ := auth.EvaluateMCPTool("mcp__notes__add"); dec != agent.DecisionAsk {
+	if dec, _ := auth.EvaluateMCPTool("mcp__notes__add", "mcp__notes__add"); dec != agent.DecisionAsk {
 		t.Errorf("after the rule was removed: %v", dec)
 	}
 	if raw, err := os.ReadFile(global); err != nil || strings.Contains(string(raw), "notes") || !strings.Contains(string(raw), "mcp__github__get_*") {

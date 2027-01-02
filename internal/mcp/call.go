@@ -25,7 +25,7 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 		return tools.CallOutput{Content: "MCP manager is not initialized", Summary: "unavailable", IsError: true}, nil
 	}
 
-	fullToolName, err := exposedName(serverName, rawToolName)
+	fullToolName, err := config.FormatMCPToolName(serverName, rawToolName)
 	if err != nil {
 		return tools.CallOutput{
 			Content: "invalid MCP tool name: " + ui.ClipOneLine(err.Error(), 160),
@@ -142,12 +142,12 @@ func (m *Manager) whyFailed(srv *managedServer, client rpcConn, err error) strin
 
 // evaluateCall is what the permission rules say about a tool. A tool they deny
 // comes with its refusal.
-func (m *Manager) evaluateCall(ctx context.Context, fullToolName string) (dec agent.Decision, reason string, denied *tools.CallOutput) {
+func (m *Manager) evaluateCall(ctx context.Context, fullToolName, own string) (dec agent.Decision, reason string, denied *tools.CallOutput) {
 	ac := tools.AgentFromContext(ctx, m.opts.Authorizer, nil)
 	if ac.Authorizer == nil {
 		return agent.DecisionDeny, "", &tools.CallOutput{Content: fullToolName + ": permission authorizer is not configured", Summary: "no authorizer", IsError: true}
 	}
-	if dec, reason = ac.Authorizer.EvaluateMCPTool(fullToolName); dec == agent.DecisionDeny {
+	if dec, reason = ac.Authorizer.EvaluateMCPTool(fullToolName, own); dec == agent.DecisionDeny {
 		denied = &tools.CallOutput{Content: "MCP tool denied by policy: " + m.scrubAndSafe(reason, 200), Summary: "denied", IsError: true}
 	}
 	return dec, reason, denied
@@ -156,8 +156,8 @@ func (m *Manager) evaluateCall(ctx context.Context, fullToolName string) (dec ag
 // askForCall has the permission rules, and the user where they say so, decide on
 // a call. It returns nil when the call may go on.
 func (m *Manager) askForCall(ctx context.Context, fullToolName, serverName, rawToolName string, args json.RawMessage) (*tools.CallOutput, error) {
-	ac := tools.AgentFromContext(ctx, m.opts.Authorizer, nil)
-	dec, reason, denied := m.evaluateCall(ctx, fullToolName)
+	ac, own := tools.AgentFromContext(ctx, m.opts.Authorizer, nil), ownName(serverName, rawToolName)
+	dec, reason, denied := m.evaluateCall(ctx, fullToolName, own)
 	if denied != nil {
 		return denied, nil
 	}
@@ -187,7 +187,7 @@ func (m *Manager) askForCall(ctx context.Context, fullToolName, serverName, rawT
 		var recheck func() bool
 		if hookAsk == "" {
 			recheck = func() bool {
-				d, _ := ac.Authorizer.EvaluateMCPTool(fullToolName)
+				d, _ := ac.Authorizer.EvaluateMCPTool(fullToolName, own)
 				return d == agent.DecisionAllow
 			}
 		}
@@ -224,7 +224,7 @@ func (m *Manager) askForCall(ctx context.Context, fullToolName, serverName, rawT
 		if res.Choice == ui.ChoicePersist && policyAsks && ac.Authorizer.CanPersistMCPTool() {
 			_ = ac.Authorizer.PersistMCPTool(fullToolName)
 		}
-		_, _, denied = m.evaluateCall(ctx, fullToolName) // by a rule made while the question was open
+		_, _, denied = m.evaluateCall(ctx, fullToolName, own) // by a rule made while the question was open
 		return denied, nil
 	}
 	return nil, nil

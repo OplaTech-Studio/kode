@@ -52,7 +52,7 @@ func TestBypassAsksNothingButTheRulesOfTheUser(t *testing.T) {
 		}
 	}
 	for tool, want := range map[string]agent.Decision{"mcp__x__add": agent.DecisionAllow, "mcp__x__drop": agent.DecisionDeny} {
-		if dec, why := auth.EvaluateMCPTool(tool); dec != want {
+		if dec, why := auth.EvaluateMCPTool(tool, tool); dec != want {
 			t.Errorf("%s: %v (%s)", tool, dec, why)
 		}
 	}
