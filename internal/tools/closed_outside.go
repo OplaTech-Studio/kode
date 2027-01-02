@@ -24,7 +24,7 @@ const closedOutsideNote = "[Your commands can write only in the workspace and in
 // which many do nothing at all. That no file of the user has to go there is for the model to
 // see.
 const closedHomeNote = "[Your commands can write only in the workspace and in $TMPDIR. A program that only wants to keep files of its own in the home directory can have another one: " +
-	"put HOME=$TMPDIR in front of the command, for Java JAVA_TOOL_OPTIONS=\"$JAVA_TOOL_OPTIONS -Duser.home=$TMPDIR\". It does not find there what the user has set for it, and the user does not get what it writes there. When it has to be this place, " + runItOutside + "]"
+	"put HOME=$TMPDIR in front of the command, for Java JAVA_TOOL_OPTIONS=\"$JAVA_TOOL_OPTIONS -Duser.home='$TMPDIR'\". It does not find there what the user has set for it, and the user does not get what it writes there. When it has to be this place, " + runItOutside + "]"
 
 const closedTmpNote = "[/tmp is closed to your commands: $TMPDIR is the place for their temporary files. Where a program has /tmp written in it, have it take $TMPDIR, or a folder of the workspace.]"
 

@@ -588,6 +588,8 @@ func explainOffline(out CallOutput, policy *sandbox.Policy) CallOutput {
 const moduleHomeNote = "[Your commands cannot write to the user's cache of downloaded modules, nor read settings with passwords. This project has a cache of its own from now on: " +
 	"run the command again, with \"network\": true.]"
 
+const javaTmpNote = "[Java does not know $TMPDIR, and the directory that it takes is closed to your commands. From now on it is told of $TMPDIR in this project, and says so on stderr each time it starts: run the command again.]"
+
 // nestedSandbox matches what macOS prints for a program that starts a sandbox of
 // its own, which it cannot do inside another.
 var nestedSandbox = regexp.MustCompile(`sandbox_apply: Operation not permitted`)
@@ -649,7 +651,9 @@ func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, command s
 		out.Content += "\n" + noViewerNote
 	case noTerminal.MatchString(said):
 		out.Content += "\n" + noTerminalNote
-	case sandbox.GiveModuleHome(said, policy.ProjectTmpDir, env):
+	case sandbox.GiveJavaTmp(said, policy.ProjectTmpDir):
+		out.Content += "\n" + javaTmpNote
+	case sandbox.GiveModuleHome(said, policy, env):
 		out.Content += "\n" + moduleHomeNote
 	case gitRefused.MatchString(said):
 		out.Content += "\n" + t.state.explainGit(ctx, command, said)

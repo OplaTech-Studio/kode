@@ -80,6 +80,7 @@ type moduleHome struct {
 	links   func(env []string) map[string][]string             // what of the user's it finds there, by the directory below name; nil for nothing
 	use     func(env []string, dir string) (settings []string) // makes the tool keep modules in dir
 	empty   string                                             // a file that has to be there, if any
+	online  *regexp.Regexp                                     // what else it prints then; without network it is true
 }
 
 var moduleHomes = []moduleHome{
@@ -119,7 +120,11 @@ var moduleHomes = []moduleHome{
 		refused: regexp.MustCompile(`Non-readable settings |Could not create local repository at |/\.m2/repository/[^\n]*(?:Permission denied|Operation not permitted|AccessDenied)|AccessDeniedException: [^\n]*/\.m2/repository/`),
 		use: func(env []string, dir string) []string {
 			theirs := filepath.Join(EnvValue(env, "HOME"), ".m2", "repository")
-			return []string{"MAVEN_OPTS=" + strings.TrimSpace(EnvValue(env, "MAVEN_OPTS")+" -Duser.home="+dir+" -Dmaven.repo.local.tail="+theirs+" -Dmaven.repo.local.tail.ignoreAvailability=true")}
+			variable, quote := "MAVEN_OPTS", ""
+			if strings.ContainsAny(dir+theirs, " \t") { // mvn splits that one at each blank, and knows no quotes
+				variable, quote = javaOptions, `"`
+			}
+			return []string{variable + "=" + strings.TrimSpace(EnvValue(env, variable)+" -Duser.home="+quote+dir+quote+" -Dmaven.repo.local.tail="+quote+theirs+quote+" -Dmaven.repo.local.tail.ignoreAvailability=true")}
 		},
 	},
 	{
@@ -184,8 +189,8 @@ func gradleLinks(env []string) map[string][]string {
 // poetryHome is the cache of Poetry, which takes one that it may not write for a network that
 // is down, and says only that.
 func poetryHome() moduleHome {
-	home := downloads("pypoetry", "POETRY_CACHE_DIR")
-	home.refused = regexp.MustCompile(home.refused.String() + `|All attempts to connect to \S+ failed`)
+	home := downloads("pypoetry", "POETRY_CACHE_DIR", "virtualenvs") // what the user has made runs on from there
+	home.online = regexp.MustCompile(`All attempts to connect to \S+ failed\.?\s+Probable Causes`)
 	return home
 }
 
@@ -263,9 +268,9 @@ var cacheWarning = regexp.MustCompile(`(?m)^go: writing .*$`)
 
 // GiveModuleHome reports whether output is that of a command that failed because
 // it may not write to the user's cache of modules, and gives the project, whose
-// commands have env, a cache of its own. The command has to run again.
-func GiveModuleHome(output, projectTmpDir string, env []string) bool {
-	root, err := os.OpenRoot(projectTmpDir)
+// commands have env, a cache of its own. The command, which ran with policy, has to run again.
+func GiveModuleHome(output string, policy *Policy, env []string) bool {
+	root, err := os.OpenRoot(policy.ProjectTmpDir)
 	if err != nil {
 		return false
 	}
@@ -273,7 +278,8 @@ func GiveModuleHome(output, projectTmpDir string, env []string) bool {
 	given := false
 	output = cacheWarning.ReplaceAllString(output, "")
 	for _, home := range moduleHomes {
-		if !home.refused.MatchString(output) || root.Mkdir(home.name, 0o700) != nil {
+		refused := home.refused.MatchString(output) || policy.AllowNetwork && home.online != nil && home.online.MatchString(output)
+		if !refused || root.Mkdir(home.name, 0o700) != nil {
 			continue // one that is there already does not help
 		}
 		given = true
@@ -296,6 +302,23 @@ func GiveModuleHome(output, projectTmpDir string, env []string) bool {
 	return given
 }
 
+// Java does not know TMPDIR: on Linux it takes /tmp, on macOS the directory of the user. It can be
+// told in javaOptions, and says so on stderr at each start, which breaks a test that wants nothing
+// there. So a project gets that only when a temporary file was refused: javaTmp is there then.
+const (
+	javaOptions = "JAVA_TOOL_OPTIONS"
+	javaTmp     = "java-tmp"
+)
+
+var javaTmpRefused = regexp.MustCompile(`(?:AccessDeniedException: |» AccessDenied )(?:/private)?(?:/tmp|/var/folders/[^/\s]+/[^/\s]+/T)/[^/\s:]+(?:[\s:]|$)|Failed to create default temp directory|` +
+	`(?:Permission denied|Operation not permitted)[^\n]*(?:\n\s+at [^\n]*){0,8}\bcreateTemp`)
+
+// GiveJavaTmp reports whether output is that of a program in Java that may not write its temporary
+// files, and has the commands of the project tell Java of its temporary directory from then on.
+func GiveJavaTmp(output, projectTmpDir string) bool {
+	return javaTmpRefused.MatchString(output) && os.Mkdir(filepath.Join(projectTmpDir, javaTmp), 0o700) == nil
+}
+
 // cacheSettings makes a command with env use the caches in tmpDir. A cache in use
 // is marked, so that the sweep of old temporary files leaves it.
 func cacheSettings(env []string, tmpDir string) ([]string, error) {
@@ -311,23 +334,29 @@ func cacheSettings(env []string, tmpDir string) ([]string, error) {
 		settings = append(settings, c[0]+"="+filepath.Join(tmpDir, c[1]))
 	}
 	settings = append(settings, jupyterSettings(env, root, tmpDir)...)
-	// Java does not know TMPDIR: on Linux it takes /tmp, on macOS the directory of the user.
-	settings = append(settings, "JAVA_TOOL_OPTIONS="+strings.TrimSpace(EnvValue(env, "JAVA_TOOL_OPTIONS")+` -Djava.io.tmpdir="`+tmpDir+`"`))
+	if root.Chtimes(javaTmp, now, now) == nil {
+		settings = append(settings, javaOptions+"="+strings.TrimSpace(EnvValue(env, javaOptions)+` -Djava.io.tmpdir="`+tmpDir+`"`))
+	}
 	for _, home := range moduleHomes {
 		if root.Chtimes(home.name, now, now) == nil {
-			settings = append(settings, home.use(env, filepath.Join(tmpDir, home.name))...)
+			settings = append(settings, home.use(slices.Concat(env, settings), filepath.Join(tmpDir, home.name))...)
 		}
 	}
 	return settings, nil
 }
 
-// withSettings is env with settings in the place of what it says about them.
+// withSettings is env with settings in the place of what it says about them. Each name is there
+// once, as the C library takes the first of several and EnvValue the last.
 func withSettings(env, settings []string) []string {
-	out := slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+	all := slices.Concat(env, settings)
+	var out []string
+	for i, kv := range all {
 		name, _, _ := strings.Cut(kv, "=")
-		return slices.ContainsFunc(settings, func(s string) bool { return strings.HasPrefix(s, name+"=") })
-	})
-	return append(out, settings...)
+		if !slices.ContainsFunc(all[i+1:], func(later string) bool { return strings.HasPrefix(later, name+"=") }) {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 // EnvValue is the value of a variable in env, "" when it is not there.
