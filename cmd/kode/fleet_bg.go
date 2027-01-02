@@ -188,7 +188,17 @@ func notMoved(err error, command string) error {
 	if errors.Is(err, notTrustedError{}) {
 		return errors.New("the session stays here: to go on without this terminal it needs your trust in this folder · " + command + " asks again")
 	}
+	if mode, ok := errors.AsType[notConfirmedError](err); ok {
+		return fmt.Errorf("the session stays here, as you did not let it work alone in %s mode · %s asks again", string(mode), command)
+	}
 	return fmt.Errorf("not moved: %w", err)
+}
+
+// notConfirmedError is the no of the user to a mode, which it names, that asks nobody.
+type notConfirmedError string
+
+func (mode notConfirmedError) Error() string {
+	return "not started: " + string(mode) + " mode was not confirmed"
 }
 
 // trust asks whether background sessions may work in this folder, once.

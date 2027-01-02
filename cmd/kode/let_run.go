@@ -145,8 +145,10 @@ func (r *repl) recapAllow(ctx context.Context, number string) (slash.Result, err
 	if h.By == "" {
 		notes[0] = "It was refused, as " + h.Why + "."
 	}
+	no := "it stays refused"
 	for _, ran := range slices.Backward(r.app.story(ctx, true, r.now()).happened) {
 		if before := map[string]string{diaryLet: "You have let it run before, at ", diaryRan: "It has run since, at "}[ran.Kind]; before != "" && ran.What == h.What {
+			no = "it does not run again"
 			notes = append(notes, before+time.UnixMilli(ran.At).Format("15:04")+".")
 			break
 		}
@@ -164,7 +166,7 @@ func (r *repl) recapAllow(ctx context.Context, number string) (slash.Result, err
 		return slash.Result{Output: fmt.Sprintf("it stays refused for now: nobody had chosen after three minutes, and kode had to go on · /recap allow %d asks again", n)}, nil
 	}
 	if err != nil || !yes {
-		return slash.Result{Output: "it stays refused"}, err
+		return slash.Result{Output: no}, err
 	}
 	if err := r.app.mayRunNow(h); err != nil { // the question may have stood there for hours
 		return slash.Result{}, err

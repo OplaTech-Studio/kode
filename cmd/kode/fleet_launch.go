@@ -561,7 +561,7 @@ func (s *supervisor) newRow(ctx context.Context, a *app, opts cliOptions) (fleet
 			return fleet.Session{}, err
 		}
 		if !ok {
-			return fleet.Session{}, fmt.Errorf("not started: %s mode was not confirmed", name)
+			return fleet.Session{}, notConfirmedError(name)
 		}
 	}
 	main := a.LLMRouter.Chosen()

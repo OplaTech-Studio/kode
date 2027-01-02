@@ -373,9 +373,9 @@ func (s story) lay(width int) string {
 	done, failed := s.ended()
 	part("needs you", s.waits)
 	part("done", done)
-	part("failed", failed)
-	part("where its changes are", s.place)
+	part("where its changes are", s.place) // before what failed, or they look like those of that
 	part("its changes", s.taken)
+	part("failed", failed)
 	part("refused", s.notAllowed())
 	part("used", append(s.used(), s.spent...))
 	return strings.TrimRight(b.String(), "\n")
