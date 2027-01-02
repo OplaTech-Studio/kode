@@ -427,6 +427,9 @@ async function told() {
   await test('holds', [me('go'), step('Edited', 'a.go  +1 -1', 'declined', 'use b.go'), step('Ran', 'rm x', 'refused', 'auto mode refuses this: why')])
   const nos = await wait('the two that were refused', () => document.querySelectorAll('.said.no').length === 2 && [...document.querySelectorAll('.said.no')].map(e => e.innerText))
   check('a no of the user is told from one of kode', /^You said no to the edit of a.go\s+use b.go$/.test(nos[0]) && nos[1].startsWith('Not allowed: rm x'), nos)
+  await test('holds', [me('go'), { kind: 'note', text: 'goal reached · 4 turns\nits changes are in ~/notes, not committed: a.go · /diff shows all changes' }])
+  const end = await wait('the end of the goal', () => [...document.querySelectorAll('.said')].find(e => e.innerText.includes('4 turns')))
+  check('a command for a terminal is a button here', !end.innerText.includes('/diff') && end.querySelector('button')?.innerText === 'Show what changed', end.innerText)
 }
 
 // long is a conversation that gets long while it is open, or comes anew.

@@ -195,7 +195,7 @@ const recapOpens = /^(since you wrote "|the whole session, )/
 const recap = text => el('div', { class: 'box recap' }, text.split('\n').filter(line => line && !line.startsWith('  /recap allow ')).map((line, i) => {
   const n = /^ {2}(\d+)\. /.exec(line)?.[1]
   return el(line.startsWith('  ') ? 'p' : i ? 'h2' : 'div', {}, line.trim(),
-    n && letsRun(n))
+    n && ' ', n && letsRun(n))
 }))
 
 // letsRun is the button for the refused command with number n, and a word in its place once it has run.
@@ -223,7 +223,8 @@ function make(kind, entries) {
   if (kind === 'shown') return el('div', { class: 'shown' }, el('p', { class: 'foot', text: e.what }), e.state === 'markdown' ? el('div', { class: 'it' }, e.blocks.map(block)) : /^\/recap(\s|$)/.test(e.what) && recapOpens.test(e.text) ? recap(e.text) : el('pre', { class: 'box', tabindex: 0, text: e.text }))
   if (kind === 'fail') return el('div', { class: 'alert round' }, el('b', { text: 'Stopped' }), el('span', { text: e.text }), el('span', { text: 'Nothing is lost: what was done is saved.' }), el('button', { class: 'link', text: 'Try again', onclick: () => send('Go on.') }))
   if (e.what === 'allow') return el('p', { class: 'after' }, letsRun(/\d+$/.exec(e.text)?.[0]))
-  return el('p', { class: e.state === 'no' ? 'said no' : 'said' }, e.state && icon(e.state), el('span', { text: e.text }))
+  const [, said] = /^(.*) · \/diff (?:session )?shows [^·]*$/s.exec(e.text) || [0, e.text] // which only a terminal does
+  return el('p', { class: e.state === 'no' ? 'said no' : 'said' }, e.state && icon(e.state), el('span', { text: said }), e.text !== said && [' ', el('button', { class: 'link', text: 'Show what changed', onclick: () => showChanges(open.id).catch(problem => wrong(problem.message)) })])
 }
 
 const box = () => $('#scroll')
@@ -383,6 +384,7 @@ setInterval(tick, 1000)
 export function show(id) {
   if (open) keep()
   open = id ? talkOf(id) : null
+  $('#aloud').textContent = '' // that was said of another one
   if (!open) {
     $('#talk').replaceChildren()
     $('#dock').replaceChildren()
@@ -768,20 +770,18 @@ export function openMore() {
     d.close()
     briefly('Ended. A message starts it again.')
   }
-  const changes = async () => {
-    try {
-      const { summary, files } = await ask('changes?session=' + encodeURIComponent(id))
-      sheet('What changed', el('p', { class: 'sub', text: summary }), files.map(f => el('details', { class: 'file-change', open: files.length < 4 }, el('summary', {}, icon('next'), el('span', { class: 'cut', text: f.says })), f.diff && diff(f.diff))))
-    } catch (problem) {
-      bad.textContent = problem.message
-    }
-  }
+  const changes = () => showChanges(id).catch(problem => { bad.textContent = problem.message })
   const saved = id.startsWith('saved-')
   const d = sheet(title, el('div', { class: 'items' }, el('button', { text: 'Rename', onclick: rename }), el('button', { text: 'Show what changed', onclick: changes }),
     !saved && el('button', { text: 'Compact the conversation', onclick: does('send', { key: newKey(), text: '/compact' }) }),
     goesOn() && el('button', { text: 'Stop what it does', onclick: does('stop') }),
     !saved && el('button', { class: 'danger', text: 'End this session', onclick: () => goesOn() ? sure('End this session?', 'kode still works on it. It stops at once, and the conversation stays.', 'End it', end)
       : end().catch(problem => { bad.textContent = problem.message }) })), bad)
+}
+
+async function showChanges(id) {
+  const { summary, files } = await ask('changes?session=' + encodeURIComponent(id))
+  sheet('What changed', el('p', { class: 'sub', text: summary }), files.map(f => el('details', { class: 'file-change', open: files.length < 4 }, el('summary', {}, icon('next'), el('span', { class: 'cut', text: f.says })), f.diff && diff(f.diff))))
 }
 
 addEventListener('pagehide', keep)
