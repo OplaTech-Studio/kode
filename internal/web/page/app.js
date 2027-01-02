@@ -8,6 +8,7 @@ import { newKey } from './send.js'
 import { invite, settled, startWorker } from './notify.js'
 import { showTeam, takeBoard } from './team.js'
 import version from './version.js'
+import './keyboard.js'
 
 document.querySelectorAll('.axolotl').forEach(e => draw(e))
 for (const [button, name] of [['devices', 'device'], ['back', 'back'], ['backteam', 'back'], ['talkto', 'chat'], ['more', 'more'], ['fresh', 'plus']]) $('#' + button).append(icon(name))
@@ -262,16 +263,6 @@ addEventListener('online', () => {
   awaited = offline = false
   lost(false)
   listen()
-})
-// On a phone the keyboard covers the page: the height follows what is left.
-visualViewport?.addEventListener('resize', () => {
-  if (visualViewport.scale > 1.01) return // the user looks closer
-  document.documentElement.style.setProperty('--high', visualViewport.height + 'px')
-  scrollTo(0, 0)
-  // The answer that is being typed may lie below what is left of the question, which gets its new height
-  // first.
-  const typing = document.activeElement?.closest('.ask textarea')
-  if (typing) setTimeout(() => [typing.closest('.note'), typing].forEach(e => e?.scrollIntoView({ block: 'nearest' })), 50)
 })
 startWorker(session => { location.hash = 'chat/' + session })
 start()

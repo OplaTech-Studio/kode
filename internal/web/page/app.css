@@ -21,7 +21,9 @@
 :root[data-theme=light] { color-scheme: light }
 :root[data-theme=dark] { color-scheme: dark }
 * { box-sizing: border-box; margin: 0 }
-html, body { height: 100%; overflow: hidden; background: var(--bg); color: var(--label); font: 400 var(--body)/1.45 var(--font); -webkit-font-smoothing: antialiased; -webkit-text-size-adjust: 100% }
+/* Nothing of the page itself scrolls: the bars of a browser on a phone come and go with that. */
+body { position: fixed; inset: 0 }
+html, body { height: 100%; overflow: hidden; overscroll-behavior: none; background: var(--bg); color: var(--label); font: 400 var(--body)/1.45 var(--font); -webkit-font-smoothing: antialiased; -webkit-text-size-adjust: 100% }
 button, input, textarea, select { font: inherit; color: inherit; background: none; border: 0; border-radius: 0 }
 button { cursor: pointer; text-align: start; -webkit-tap-highlight-color: transparent }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
@@ -34,7 +36,21 @@ code, pre { font-family: var(--mono); font-size: .875em }
 .named { display: flex; min-width: 0 } .named span + span { flex: none; white-space: pre }
 .num { font-variant-numeric: tabular-nums }
 
-#app { height: var(--high, 100dvh); display: grid; grid-template: 1fr / 1fr; overflow: hidden; overflow: clip } /* nothing may scroll to a pane that waits beside the screen */
+#app, #door { position: fixed; inset: 0 0 auto; height: var(--high, 100%) }
+/* The keyboard of a phone covers the page: when open, the shell fits the visible viewport. */
+.keys #app, .keys #door { inset: var(--top, 0px) 0 auto; height: var(--high) }
+.keys-in #app, .keys-in #door { transition: height 150ms cubic-bezier(.22, 1, .36, 1) }
+.keys-out #app, .keys-out #door { transition: height 220ms cubic-bezier(.38, .7, .125, 1) }
+.keys:not(.keys-out) .dock { padding-bottom: 10px }
+/* In landscape with the keyboard open, less than ~120px remains above the toolbar: collapse chrome so the active field stays visible. */
+.keys-tight .bar { display: none }
+.keys-tight .dock { padding: 4px 10px }
+.keys-tight .field { display: flex; align-items: center; gap: 4px; border-radius: 24px }
+.keys-tight .field textarea { flex: 1; min-width: 0; padding: 6px 10px; max-height: 3rem; min-height: 2.25rem }
+.keys-tight .field > div:last-child { flex: none }
+.keys-tight .field .chip { display: none }
+.kb-proxy { position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; font-size: 16px; padding: 0; border: 0; margin: 0; resize: none }
+#app { display: grid; grid-template: 1fr / 1fr; overflow: hidden; overflow: clip } /* nothing may scroll to a pane that waits beside the screen */
 .pane { grid-area: 1 / 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg) }
 .scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch }
 .bar, .lost, #tip-chat { flex: none } #tip-chat:not(:empty) { padding-bottom: 8px }
@@ -132,7 +148,7 @@ details.steps[open] summary svg { transform: rotate(90deg) }
 ::view-transition-old(*.above) { display: none } ::view-transition-new(*.above) { animation: none }
 
 /* the message field, and the question in its place */
-.dock { position: relative; border-top: 1px solid var(--separator); padding: 8px 12px calc(env(safe-area-inset-bottom) + 10px); background: var(--bg) }
+.dock { position: relative; border-top: 1px solid var(--separator); padding: 8px 12px max(10px, env(safe-area-inset-bottom)); background: var(--bg) }
 .dock > * { max-width: 45rem; margin-inline: auto }
 /* Where the screen is low the text of a question gives way first, and its answers stay in sight. */
 .dock:has(.ask) { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column }
@@ -178,7 +194,7 @@ details.steps[open] summary svg { transform: rotate(90deg) }
 .alert { background: var(--bad-soft); padding: 10px 16px; font-size: var(--sub); display: grid; gap: 2px } .alert b { color: var(--bad) }
 .new { position: absolute; left: 50%; bottom: 100%; translate: -50% -12px; background: var(--raised); box-shadow: 0 2px 12px rgb(0 0 0 / .22); border-radius: 22px; min-height: 44px; padding: 0 16px; font-size: var(--sub); font-weight: 600 }
 
-dialog { border: 0; padding: 0; color: inherit; background: var(--bg); width: 100%; max-width: 34rem; margin: auto auto calc(100dvh - var(--high, 100dvh)); border-radius: 24px 24px 0 0; max-height: calc(var(--high, 100dvh) * .92); overflow: auto }
+dialog { border: 0; padding: 0; color: inherit; background: var(--bg); width: 100%; max-width: 34rem; margin: auto auto var(--covered, calc(100dvh - var(--high, 100dvh))); border-radius: 24px 24px 0 0; max-height: calc(var(--high, 100dvh) * .92); overflow: auto }
 dialog::backdrop { background: rgb(0 0 0 / .45) }
 dialog[open] { animation: up var(--quick) } @keyframes up { from { transform: translateY(40px); opacity: 0 } }
 #beside:not([hidden]) ~ #scroll { border-top: 1px solid var(--separator) } #beside { min-height: 44px; margin: 8px 16px; padding: 0 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px; border-radius: 14px; background: var(--surface); font-size: var(--sub); font-weight: 600; text-align: start } #beside[hidden] { display: none } #beside svg { width: 1rem; height: 1rem; flex: none; color: var(--label-2) }
@@ -190,7 +206,7 @@ dialog[open] { animation: up var(--quick) } @keyframes up { from { transform: tr
 .items > * { width: 100%; min-height: 52px; padding: 8px 8px 8px 16px; display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--separator) } .items > :first-child { border: 0 }
 .items span { flex: 1; min-width: 0 } .items .foot { display: block }
 
-#door { height: var(--high, 100dvh); overflow: auto } .in p { text-wrap: balance } .in { margin: auto; padding: 32px 24px calc(env(safe-area-inset-bottom) + 32px); width: 100%; max-width: 24rem; display: grid; gap: 20px; text-align: center }
+#door { overflow: auto } .in p { text-wrap: balance } .in { margin: auto; padding: 32px 24px calc(env(safe-area-inset-bottom) + 32px); width: 100%; max-width: 24rem; display: grid; gap: 20px; text-align: center }
 .in .axolotl svg { height: 5rem; margin: 0 auto } .in h1 { font-size: 1.75rem; letter-spacing: -.01em; line-height: 1.2 } .in label { text-align: start; display: grid; gap: 6px; font-size: var(--sub); font-weight: 600 } .in label .line { font-weight: 400; font-size: var(--body) }
 .code { font: 600 1.375rem var(--mono) !important; letter-spacing: .12em; text-align: center; text-transform: uppercase }
 .err:empty { display: none } .err { color: var(--bad); font-size: var(--sub); font-weight: 400 }

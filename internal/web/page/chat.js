@@ -605,8 +605,10 @@ function dock() {
   const grow = () => {
     face()
     if (CSS.supports('field-sizing', 'content')) return
+    const at = box().scrollTop // which a field that is low for a moment would change
     text.style.height = 'auto'
     text.style.height = text.scrollHeight + 'px'
+    box().scrollTop = at
   }
   text.oninput = e => { if (e.isTrusted) typed = Date.now(); keep(); grow(); suggest(open, text) }
   const enter = sends(() => submit())
